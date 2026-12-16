@@ -1,16 +1,16 @@
 //! Office 文档处理工具
 //!
-//! 支持 Excel(.xlsx)、Word(.docx) 的读取和写入，以及 PowerPoint(.pptx) 的读取。
+//! 支持 Excel(.xlsx/.xls)、Word(.docx)、PowerPoint(.pptx) 的读取和写入。
 //! - Excel: calamine (读) + rust_xlsxwriter (写)
 //! - Word: docx-rs (读写)
-//! - PPTX: zip + quick-xml (只读)
+//! - PPTX: zip + quick-xml (读) + 手写 OOXML (写)
 
 mod excel;
 mod pptx;
 mod word;
 
 pub use excel::{ReadExcel, WriteExcel};
-pub use pptx::ReadPptx;
+pub use pptx::{ReadPptx, WritePptx};
 pub use word::{ReadDocx, WriteDocx};
 
 /// 检查路径是否在工作目录边界内

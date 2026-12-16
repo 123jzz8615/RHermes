@@ -214,7 +214,7 @@
   - 子任务 panic 会产出 `ToolResult::error("unknown","unknown", …)`（此时 call_id 丢失）
   - 全局工具定义获取（`all_tool_defs()`）
 
-### 3.3 内置工具 — 37 个（+MCP 动态 +Wasm 插件）
+### 3.3 内置工具 — 38 个（+MCP 动态 +Wasm 插件）
 
 | 工具名 | 描述 | 源文件 |
 |--------|------|--------|
@@ -244,11 +244,12 @@
 | `kb_list` | 列出所有知识库 | `src/tools/builtin.rs` |
 | `kb_reset` | 复位学习进度 | `src/tools/builtin.rs` |
 | `read_pdf` | 读取 PDF 文字层（无 OCR；扫描件用 `parse_document`） | `src/tools/builtin.rs` |
-| `read_excel` | 读取 Excel (.xlsx) 文件（calamine） | `src/tools/office/excel.rs` |
-| `write_excel` | 写入 Excel (.xlsx) 文件（rust_xlsxwriter） | `src/tools/office/excel.rs` |
+| `read_excel` | 读取 Excel (.xlsx/.xls) 文件（calamine） | `src/tools/office/excel.rs` |
+| `write_excel` | 写入 Excel (.xlsx) 文件，支持多工作表与公式（rust_xlsxwriter） | `src/tools/office/excel.rs` |
 | `read_docx` | 读取 Word (.docx) 文件（docx-rs） | `src/tools/office/word.rs` |
-| `write_docx` | 写入 Word (.docx) 文件（docx-rs） | `src/tools/office/word.rs` |
+| `write_docx` | 写入 Word (.docx) 文件，支持标题样式/列表/表格/目录（docx-rs） | `src/tools/office/word.rs` |
 | `read_pptx` | 读取 PowerPoint (.pptx) 文件（zip+quick-xml） | `src/tools/office/pptx.rs` |
+| `write_pptx` | 生成 PowerPoint (.pptx) 文件（标题 + 项目符号，手写 OOXML） | `src/tools/office/pptx.rs` |
 | `parse_document` | LiteParse 文档解析（PDF/DOCX/XLSX/PPTX/图片；OCR 需配置远程服务） | `src/tools/liteparse.rs` |
 | `screenshot_document` | 文档页面截图 | `src/tools/liteparse.rs` |
 | `check_document_complexity` | 判断文档是否需要 OCR | `src/tools/liteparse.rs` |
@@ -596,12 +597,12 @@ rhermes config save             # 保存带注释配置
 | 维度 | 数量 |
 |------|------|
 | 顶层模块 | 14 个目录 + debug.rs / init.rs / lib.rs / main.rs |
-| 代码规模 | 96 个 `.rs` / 55,222 行（v0.8.7，`wc -l` 口径，见 `docs/codegraph.md`） |
-| 内置工具 | 37 个（另 `run_plugin` 条件注册、`wasm_*`、`mcp__*` 动态） |
+| 代码规模 | 96 个 `.rs` / 56,081 行（v0.8.7，`wc -l` 口径，见 `docs/codegraph.md`） |
+| 内置工具 | 38 个（另 `run_plugin` 条件注册、`wasm_*`、`mcp__*` 动态） |
 | 搜索引擎 | 5 种（Bing/DuckDuckGo/SearXNG/Serper/百度） |
 | 通信通道 | 5 种（TUI/微信/企微/Telegram/QQ）；QQ 官方 Bot 支持群聊 + C2C + 被动回复；Web 通道已随 v0.8.2 删除 |
 | MCP 传输 | 3 种（stdio/SSE/Direct） |
-| 测试 | 静态计数 653 个单测（`src/`）+ 2 集成；`cargo test` 实测 655（653+2），另 3 个 jev 集成测试默认 `#[ignore]` |
+| 测试 | 静态计数 662 个单测（`src/`）+ 2 集成；`cargo test` 实测 664（662+2），另 3 个 jev 集成测试默认 `#[ignore]` |
 | 危险命令黑名单 | 75 条（48 危险模式 + 27 链式绕过） |
 | 学习模式 | 3 种（explore/scaffold/locked） |
 | 代理模式 | 3 种（all/off/auto） |

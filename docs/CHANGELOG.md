@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## Unreleased
+
+### 新增
+- **Office 能力补齐（4.3 C/G/H/I/J/K）**：
+  - `read_excel` 真正支持旧版 `.xls`：改用 `open_workbook_auto` 按扩展名分发，移除“请另存为 .xlsx”的路径；
+  - `write_excel` 支持多工作表（`sheets`，与 `data` 二选一）与公式单元格（`{"formula":"=SUM(B2:B3)","result":30}`，可带缓存结果）；
+  - `write_docx` 支持 Markdown 标题样式（Heading1–3）、有序/无序列表、GFM 表格与 `[TOC]` 目录域；`read_docx` 递归提取嵌套表格文本；
+  - 新增 `write_pptx`：按页生成标题 + 项目符号，手写最小 OOXML 包（母版/空白版式/主题/幻灯片），内置工具 37 → 38。
+- **已知限制**：docx 公式（OMML）暂不支持——docx-rs 0.4.20 无数学模型，为避免新增依赖，本次不实现。
+
 ## v0.8.7 — 2026-12-12
 
 ### 新增

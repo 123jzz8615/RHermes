@@ -90,7 +90,7 @@ pub const TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         label: "PPT",
         keywords: &["ppt", "pptx", "幻灯片", "演示文稿"],
-        tools: &["read_pptx"],
+        tools: &["read_pptx", "write_pptx"],
     },
     ToolGroup {
         label: "PDF",

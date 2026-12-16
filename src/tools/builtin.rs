@@ -2765,6 +2765,7 @@ pub fn builtin_registry(config: &crate::core::Config) -> ToolRegistry {
         .register(crate::tools::office::ReadDocx)
         .register(crate::tools::office::WriteDocx)
         .register(crate::tools::office::ReadPptx)
+        .register(crate::tools::office::WritePptx)
         .register(crate::tools::liteparse::ParseDocument)
         .register(crate::tools::liteparse::ScreenshotDocument)
         .register(crate::tools::liteparse::CheckDocumentComplexity)
@@ -3971,8 +3972,8 @@ mod tests {
     #[test]
     fn test_builtin_registry() {
         let reg = builtin_registry(&crate::core::Config::default());
-        // 33 内置 + 4 个 BCP 上下文折叠工具（D23 P1）
-        assert_eq!(reg.len(), 37);
+        // 34 内置 + 4 个 BCP 上下文折叠工具（D23 P1）
+        assert_eq!(reg.len(), 38);
         assert!(reg.get("kb_create").is_some());
         assert!(reg.get("kb_append").is_some());
         assert!(reg.get("kb_graph").is_some());
@@ -3992,6 +3993,7 @@ mod tests {
         assert!(reg.get("read_docx").is_some());
         assert!(reg.get("write_docx").is_some());
         assert!(reg.get("read_pptx").is_some());
+        assert!(reg.get("write_pptx").is_some());
         assert!(reg.get("search_content").is_some());
         assert!(reg.get("glob").is_some());
         assert!(reg.get("get_current_time").is_some());

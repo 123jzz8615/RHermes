@@ -1,7 +1,7 @@
 # RHermes 架构总览
 
-> 多 Provider 终端 AI Agent · Rust 2024 edition · **96 个 `.rs` 文件 / 55,222 行** ·
-> **37 个内置工具** + MCP 动态 + Wasm 插件 · 自进化技能系统 · Jev 判断层 · 知识库学习
+> 多 Provider 终端 AI Agent · Rust 2024 edition · **96 个 `.rs` 文件 / 56,081 行** ·
+> **38 个内置工具** + MCP 动态 + Wasm 插件 · 自进化技能系统 · Jev 判断层 · 知识库学习
 >
 > 本文对应当前代码：**v0.8.7**（`Cargo.toml`，工作区当前版本）。文中数字为 `wc -l` 口径（含空行），权威计数见 `codegraph.md`。
 
@@ -36,7 +36,7 @@
 ├─────────────────────────────────────────────────────────────────────┤
 │  Provider 层         api/ 事件模型 + provider/ 池·熔断·传输             │
 ├─────────────────────────────────────────────────────────────────────┤
-│  工具系统            tools/ 37 内置 + MCP + Wasm/SKILL 插件           │
+│  工具系统            tools/ 38 内置 + MCP + Wasm/SKILL 插件           │
 ├─────────────────────────────────────────────────────────────────────┤
 │  领域模块             knowledge/（知识库学习）    │
 ├─────────────────────────────────────────────────────────────────────┤
@@ -51,7 +51,7 @@
 
 | 模块 | 文件 | 行数 | 职责 | 专项文档 |
 |------|:---:|-----:|------|---------|
-| `tools/` | 18 | 10,684 | 工具注册/调度/内置实现/搜索/Office | 本文 §六 |
+| `tools/` | 18 | 11,543 | 工具注册/调度/内置实现/搜索/Office | 本文 §六 |
 | `agent/` | 11 | 9,196 | 智能体核心 | `guardrails.md` |
 | `channel/` | 11 | 4,742 | 五渠道接入 | `modules/channel.md` · `wechat-setup.md` |
 | `tui/` | 10 | 9,181 | 终端界面（ratatui 0.30 + 渲染缓存） | 本文 §三 |
@@ -66,7 +66,7 @@
 | `plugin/` | 4 | 777 | 统一插件系统（Extism/SKILL.md） | `modules/plugin.md` · 本文 §七 |
 | `judge/` | 3 | 728 | Jev 判断层 | `modules/judge.md` · 本文 §四.7 |
 | `scheduler/` | 1 | 237 | cron 定时任务 | `modules/scheduler.md` · 本文 §三 |
-| **合计** | **96** | **55,222** | | |
+| **合计** | **96** | **56,081** | | |
 
 > 📂 **模块级文档**见 `docs/modules/`：`scheduler.md` · `plugin.md` · `mcp.md` · `provider.md` · `judge.md` · `gateway.md` · `channel.md`。
 
@@ -235,7 +235,7 @@ Gateway 模式下从 `config.scheduler.tasks` 读 cron 表达式，`cron::Schedu
   - ⚠️ **并行结果按完成顺序返回，不保证等于调用顺序** → 必须按 `ToolResult.call_id` 对齐。
   - 子任务 panic 产出 `ToolResult::error("unknown","unknown",…)`。
 
-### 6.2 37 个内置工具
+### 6.2 38 个内置工具
 
 | 类别 | 工具 |
 |------|------|
@@ -246,7 +246,7 @@ Gateway 模式下从 `config.scheduler.tasks` 读 cron 表达式，`cron::Schedu
 | 技能 | `skill_list` · `skill_search` · `skill_create` · `skill_patch` · `skill_manage` |
 | 记忆 | `memory` |
 | 知识库 | `kb_create` · `kb_append` · `kb_graph` · `kb_learn` · `kb_quiz` · `kb_stats` · `kb_list` · `kb_reset` |
-| Office | `read_excel` · `write_excel` · `read_docx` · `write_docx` · `read_pptx` |
+| Office | `read_excel` · `write_excel` · `read_docx` · `write_docx` · `read_pptx` · `write_pptx` |
 | 文档解析 | `parse_document` · `screenshot_document` · `check_document_complexity` |
 | 上下文折叠 | `compress` · `decompress` · `search_context` · `bcp_status` |
 
@@ -428,7 +428,7 @@ SSE 流式解析 → EventSink（TUI / Channel）
 | CLI | clap（derive） |
 | 配置 | TOML + serde + dotenvy |
 | 日志 | tracing + tracing-subscriber |
-| 测试 | **653 单元 + 2 集成 = 655**（另 3 个 jev 集成默认 `#[ignore]`） |
+| 测试 | **662 单元 + 2 集成 = 664**（另 3 个 jev 集成默认 `#[ignore]`） |
 
 ---
 

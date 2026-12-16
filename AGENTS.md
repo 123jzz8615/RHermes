@@ -12,7 +12,7 @@ DeepSeek API 驱动的终端 AI Agent，Context 折叠账本（可逆压缩）�
 |------|------|
 | `cargo build` | 编译 debug |
 | `cargo build --release` | 编译 release |
-| `cargo test` | 运行全部 655 个测试（653 单测 + 2 集成；另有 3 个 jev 测试需凭证默认忽略） |
+| `cargo test` | 运行全部 664 个测试（662 单测 + 2 集成；另有 3 个 jev 测试需凭证默认忽略） |
 
 ### 应用命令
 
@@ -56,7 +56,7 @@ src/
 │   └── task.rs       子 Agent 系统
 ├── api/              DeepSeek API 客户端 (同步/流式, 自动重试)
 ├── provider/         Provider Pool + 熔断器 + 粘性调度/加权轮询
-├── tools/            工具系统（共 37 个内置工具）
+├── tools/            工具系统（共 38 个内置工具）
 │   ├── registry.rs   注册表 (内部可变 RwLock、克隆共享同一工具表、with_fallback 回退链) + Tool trait + 参数定义
 │   ├── builtin.rs    内置工具实现 + kb_* 知识库工具
 │   ├── bcp_tools.rs  上下文折叠四工具 (D23: compress/decompress/search_context/bcp_status)

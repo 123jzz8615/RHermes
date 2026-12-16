@@ -1,9 +1,7 @@
 //! Excel 读写工具
 //!
-//! - read_excel: 使用 calamine 读取 .xlsx 文件
+//! - read_excel: 使用 calamine 读取 .xlsx / .xls 文件
 //! - write_excel: 使用 rust_xlsxwriter 写入 .xlsx 文件
-
-use std::path::Path;
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -13,7 +11,7 @@ use crate::tools::{ParamDef, ParamType, Tool, ToolError};
 
 // ---- read_excel ----
 
-/// 读取 Excel 文件（.xlsx），返回表格数据
+/// 读取 Excel 文件（.xlsx / .xls），返回表格数据
 pub struct ReadExcel;
 
 #[async_trait]
@@ -22,14 +20,14 @@ impl Tool for ReadExcel {
         "read_excel".into()
     }
     fn description(&self) -> String {
-        "读取 Excel 文件(.xlsx)，返回表格数据。可指定工作表名称".into()
+        "读取 Excel 文件(.xlsx/.xls)，返回表格数据。可指定工作表名称".into()
     }
     fn parallel_safe(&self) -> bool {
         true
     }
     fn parameters(&self) -> Vec<ParamDef> {
         vec![
-            ParamDef::required("path", ParamType::String, "Excel 文件路径"),
+            ParamDef::required("path", ParamType::String, "Excel 文件路径(.xlsx/.xls)"),
             ParamDef::optional("sheet", ParamType::String, "工作表名称（不指定则读第一个）"),
             ParamDef::optional("max_rows", ParamType::Integer, "最多返回的行数（默认 500）"),
         ]
@@ -43,17 +41,11 @@ impl Tool for ReadExcel {
 
         // spawn_blocking: calamine 是同步 API
         let result = tokio::task::spawn_blocking(move || -> Result<String, String> {
-            use calamine::{Reader, Xlsx, open_workbook};
+            use calamine::{Reader, open_workbook_auto};
 
-            let mut workbook: Xlsx<_> = open_workbook(&abs).map_err(|e| {
-                // 旧版 .xls 不是 ZIP 容器，Xlsx reader 只会报底层 Zip 错误
-                let hint = if is_legacy_excel(Path::new(&abs)) {
-                    "（read_excel 仅支持 .xlsx，请先在 Excel/WPS 中另存为 .xlsx）"
-                } else {
-                    ""
-                };
-                format!("打开 Excel 失败: {e}{hint}")
-            })?;
+            // 按扩展名自动分派：.xlsx 走 ZIP/XML，.xls 走 BIFF
+            let mut workbook =
+                open_workbook_auto(&abs).map_err(|e| format!("打开 Excel 失败: {e}"))?;
 
             // 确定要读取的 sheet
             let sheet_names = workbook.sheet_names();
@@ -147,13 +139,6 @@ fn format_cell(data: &calamine::Data) -> String {
     }
 }
 
-/// 是否为旧版 Excel 格式（BIFF/OLE2，不是 ZIP）
-fn is_legacy_excel(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("xls") || e.eq_ignore_ascii_case("xla"))
-}
-
 // ---- write_excel ----
 
 /// 将 JSON 二维数组写入 Excel 文件
@@ -165,7 +150,7 @@ impl Tool for WriteExcel {
         "write_excel".into()
     }
     fn description(&self) -> String {
-        "将 JSON 二维数组数据写入 Excel(.xlsx) 文件。data 参数为数组的数组".into()
+        "将 JSON 二维数组写入 Excel(.xlsx) 文件。单表用 data，多表用 sheets；单元格可用 {\"formula\":\"=SUM(B2:B3)\",\"result\":30} 写入公式".into()
     }
     fn parallel_safe(&self) -> bool {
         false
@@ -173,124 +158,179 @@ impl Tool for WriteExcel {
     fn parameters(&self) -> Vec<ParamDef> {
         vec![
             ParamDef::required("path", ParamType::String, "输出文件路径(.xlsx)"),
-            ParamDef::required(
+            ParamDef::optional(
                 "data",
                 ParamType::Array,
-                "二维数组数据，如 [[\"姓名\",\"年龄\"],[\"张三\",28]]",
+                "单个工作表的二维数组，如 [[\"姓名\",\"年龄\"],[\"张三\",28]]（与 sheets 二选一）",
             ),
             ParamDef::optional("sheet", ParamType::String, "工作表名称（默认 Sheet1）"),
+            ParamDef::optional(
+                "sheets",
+                ParamType::Array,
+                "多工作表：[{\"name\":\"S1\",\"data\":[[...]]}, ...]（与 data 二选一）",
+            ),
         ]
     }
     async fn execute(&self, args: Value) -> Result<String, ToolError> {
         let path = crate::tools::get_string_arg(&args, "path")?;
         let sheet_name =
             crate::tools::get_optional_string(&args, "sheet").unwrap_or_else(|| "Sheet1".into());
-        let data = args
-            .get("data")
-            .ok_or_else(|| ToolError::MissingParam("data".into()))?
-            .as_array()
-            .ok_or_else(|| ToolError::InvalidParam("data 必须是数组".into()))?
-            .clone();
+        let data = args.get("data");
+        let sheets = args.get("sheets");
+
+        // data / sheets 二选一，保持旧调用的单表语义
+        let sheet_specs: Vec<(String, Vec<Value>)> = match (data, sheets) {
+            (Some(_), Some(_)) => {
+                return Err(ToolError::InvalidParam(
+                    "data 与 sheets 只能提供一个".into(),
+                ));
+            }
+            (None, None) => {
+                return Err(ToolError::MissingParam("data".into()));
+            }
+            (Some(data), None) => {
+                let rows = data
+                    .as_array()
+                    .ok_or_else(|| ToolError::InvalidParam("data 必须是数组".into()))?
+                    .clone();
+                vec![(sheet_name, rows)]
+            }
+            (None, Some(sheets)) => {
+                let sheets = sheets
+                    .as_array()
+                    .ok_or_else(|| ToolError::InvalidParam("sheets 必须是数组".into()))?;
+                if sheets.is_empty() {
+                    return Err(ToolError::InvalidParam("sheets 不能为空".into()));
+                }
+                let mut specs = Vec::with_capacity(sheets.len());
+                for (i, sheet) in sheets.iter().enumerate() {
+                    let name = sheet
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("Sheet{}", i + 1));
+                    let rows = sheet
+                        .get("data")
+                        .ok_or_else(|| ToolError::MissingParam(format!("sheets[{i}].data")))?
+                        .as_array()
+                        .ok_or_else(|| {
+                            ToolError::InvalidParam(format!("sheets[{i}].data 必须是数组"))
+                        })?
+                        .clone();
+                    specs.push((name, rows));
+                }
+                specs
+            }
+        };
 
         let abs = check_workspace(&path).map_err(ToolError::ExecutionFailed)?;
 
         // 边界校验之后再建目录，避免新建目录放宽工作目录限制
         ensure_parent_dir(&abs).await?;
 
-        let sheet_name_for_msg = sheet_name.clone();
-        let result = tokio::task::spawn_blocking(move || -> Result<(usize, usize), String> {
+        let result = tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
             use rust_xlsxwriter::{Format, Workbook};
 
             let mut wb = Workbook::new();
-            let ws = wb
-                .add_worksheet()
-                .set_name(&sheet_name)
-                .map_err(|e| format!("设置工作表名失败: {e}"))?;
-
             let header_format = Format::new().set_bold();
-            let mut row_count = 0usize;
-            let mut col_count = 0usize;
+            let body_format = Format::new();
+            let mut summary = Vec::with_capacity(sheet_specs.len());
 
-            for (row_idx, row) in data.iter().enumerate() {
-                let row_arr = row
-                    .as_array()
-                    .ok_or_else(|| format!("data[{row_idx}] 不是数组（每行必须是数组）"))?;
-                row_count += 1;
-                if row_arr.len() > col_count {
-                    col_count = row_arr.len();
-                }
+            for (name, rows) in &sheet_specs {
+                let ws = wb
+                    .add_worksheet()
+                    .set_name(name)
+                    .map_err(|e| format!("设置工作表名失败: {e}"))?;
 
-                for (col_idx, cell) in row_arr.iter().enumerate() {
+                let mut col_count = 0usize;
+                for (row_idx, row) in rows.iter().enumerate() {
+                    let row_arr = row.as_array().ok_or_else(|| {
+                        format!("{name} 第 {row_idx} 行不是数组（每行必须是数组）")
+                    })?;
+                    if row_arr.len() > col_count {
+                        col_count = row_arr.len();
+                    }
                     // 第一行用表头格式（加粗）
                     let format = if row_idx == 0 {
                         &header_format
                     } else {
-                        &Format::new()
+                        &body_format
                     };
-
-                    match cell {
-                        Value::String(s) => {
-                            ws.write_string_with_format(row_idx as u32, col_idx as u16, s, format)
-                                .map_err(|e| format!("写入失败: {e}"))?;
-                        }
-                        Value::Number(n) => {
-                            if let Some(i) = n.as_i64() {
-                                ws.write_number_with_format(
-                                    row_idx as u32,
-                                    col_idx as u16,
-                                    i as f64,
-                                    format,
-                                )
-                                .map_err(|e| format!("写入失败: {e}"))?;
-                            } else if let Some(f) = n.as_f64() {
-                                ws.write_number_with_format(
-                                    row_idx as u32,
-                                    col_idx as u16,
-                                    f,
-                                    format,
-                                )
-                                .map_err(|e| format!("写入失败: {e}"))?;
-                            }
-                        }
-                        Value::Bool(b) => {
-                            ws.write_string_with_format(
-                                row_idx as u32,
-                                col_idx as u16,
-                                b.to_string(),
-                                format,
-                            )
-                            .map_err(|e| format!("写入失败: {e}"))?;
-                        }
-                        Value::Null => {}
-                        _ => {
-                            // 复杂类型序列化为 JSON 字符串
-                            let s = cell.to_string();
-                            ws.write_string_with_format(row_idx as u32, col_idx as u16, s, format)
-                                .map_err(|e| format!("写入失败: {e}"))?;
-                        }
+                    for (col_idx, cell) in row_arr.iter().enumerate() {
+                        write_cell(ws, row_idx as u32, col_idx as u16, cell, format)?;
                     }
                 }
-            }
 
-            // 自适应列宽（简单估算）
-            for col in 0..col_count as u16 {
-                let _ = ws.set_column_width(col, 15);
+                // 自适应列宽（简单估算）
+                for col in 0..col_count as u16 {
+                    let _ = ws.set_column_width(col, 15);
+                }
+                summary.push(format!("{name} {}×{}", rows.len(), col_count));
             }
 
             wb.save(&abs).map_err(|e| format!("保存 Excel 失败: {e}"))?;
-
-            Ok((row_count, col_count))
+            Ok(summary)
         })
         .await
         .map_err(|e| ToolError::ExecutionFailed(format!("Excel 写入线程崩溃: {e}")))?
         .map_err(ToolError::ExecutionFailed)?;
 
-        Ok(format!(
-            "✅ 已生成 {path} (Sheet: {sheet_name_for_msg}, {rows} 行 × {cols} 列)",
-            rows = result.0,
-            cols = result.1
-        ))
+        Ok(format!("✅ 已生成 {path} ({})", result.join(", ")))
     }
+}
+
+/// 写入单个单元格；对象形式的 `{"formula": "...", "result": ...}` 写公式
+fn write_cell(
+    ws: &mut rust_xlsxwriter::Worksheet,
+    row: u32,
+    col: u16,
+    cell: &Value,
+    format: &rust_xlsxwriter::Format,
+) -> Result<(), String> {
+    use rust_xlsxwriter::Formula;
+
+    match cell {
+        Value::String(s) => {
+            ws.write_string_with_format(row, col, s, format)
+                .map_err(|e| format!("写入失败: {e}"))?;
+        }
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                ws.write_number_with_format(row, col, i as f64, format)
+                    .map_err(|e| format!("写入失败: {e}"))?;
+            } else if let Some(f) = n.as_f64() {
+                ws.write_number_with_format(row, col, f, format)
+                    .map_err(|e| format!("写入失败: {e}"))?;
+            }
+        }
+        Value::Bool(b) => {
+            ws.write_string_with_format(row, col, b.to_string(), format)
+                .map_err(|e| format!("写入失败: {e}"))?;
+        }
+        Value::Object(obj) if obj.get("formula").and_then(|v| v.as_str()).is_some() => {
+            let formula_text = obj["formula"].as_str().unwrap_or_default();
+            let mut formula = Formula::new(formula_text);
+            if let Some(result) = obj.get("result") {
+                // 缓存结果：不重算的阅读器（如部分预览器）也能显示值
+                let cached = match result {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                formula = formula.set_result(cached);
+            }
+            ws.write_formula_with_format(row, col, formula, format)
+                .map_err(|e| format!("写入公式失败: {e}"))?;
+        }
+        Value::Null => {}
+        _ => {
+            // 复杂类型序列化为 JSON 字符串
+            ws.write_string_with_format(row, col, cell.to_string(), format)
+                .map_err(|e| format!("写入失败: {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -337,21 +377,19 @@ mod tests {
         // TempDir Drop 时自动清理
     }
 
-    /// 4.3-B：.xls 不再宣称支持，打开失败时给出可行动提示
+    /// 4.3-C：旧版 BIFF .xls 通过 open_workbook_auto 正常读取
     #[test]
-    fn test_read_excel_hints_legacy_xls() {
+    fn test_read_excel_legacy_xls() {
         let dir = super::super::test_workspace_dir().expect("创建临时目录失败");
         let path_str = dir.path().join("legacy.xls").to_string_lossy().to_string();
-        std::fs::write(&path_str, b"not a zip archive").expect("写测试文件失败");
+        std::fs::write(&path_str, include_bytes!("testdata/legacy.xls")).expect("写测试文件失败");
 
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let err = rt
-            .block_on(ReadExcel.execute(serde_json::json!({ "path": &path_str })))
-            .expect_err(".xls 应打开失败");
-        assert!(
-            err.to_string().contains("仅支持 .xlsx"),
-            "错误信息应提示另存为 .xlsx，实际: {err}"
-        );
+        let content = rt
+            .block_on(ReadExcel.execute(serde_json::json!({ "path": &path_str, "sheet": "员工" })))
+            .expect("读取 .xls 失败");
+        assert!(content.contains("张三"), "内容缺少张三: {content}");
+        assert!(content.contains("员工"), "Sheet 名错误: {content}");
     }
 
     #[test]
@@ -402,5 +440,68 @@ mod tests {
             "错误信息应说明越界，实际: {err}"
         );
         assert!(!outside_dir.exists(), "越界路径不应被创建目录");
+    }
+
+    /// 4.3-I：多工作表 + 公式单元格
+    #[test]
+    fn test_write_excel_multi_sheet_and_formula() {
+        let dir = super::super::test_workspace_dir().expect("创建临时目录失败");
+        let path_str = dir.path().join("multi.xlsx").to_string_lossy().to_string();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result = rt
+            .block_on(WriteExcel.execute(serde_json::json!({
+                "path": &path_str,
+                "sheets": [
+                    {
+                        "name": "汇总",
+                        "data": [
+                            ["项目", "金额"],
+                            ["A", 10],
+                            ["B", 20],
+                            ["合计", {"formula": "=SUM(B2:B3)", "result": 30}]
+                        ]
+                    },
+                    {
+                        "name": "明细",
+                        "data": [["编号"], [1], [2]]
+                    }
+                ]
+            })))
+            .expect("写入失败");
+        assert!(result.contains("汇总"), "返回缺少汇总表: {result}");
+        assert!(result.contains("明细"), "返回缺少明细表: {result}");
+
+        // 第二个工作表真实存在
+        let file = std::fs::File::open(&path_str).expect("打开 xlsx 失败");
+        let mut archive = zip::ZipArchive::new(file).expect("解析 zip 失败");
+        assert!(
+            archive.by_name("xl/worksheets/sheet2.xml").is_ok(),
+            "缺少第二个工作表"
+        );
+
+        let content = rt
+            .block_on(ReadExcel.execute(serde_json::json!({
+                "path": &path_str,
+                "sheet": "汇总"
+            })))
+            .expect("读取失败");
+        assert!(content.contains("合计"), "公式行缺失: {content}");
+    }
+
+    #[test]
+    fn test_write_excel_rejects_data_and_sheets_together() {
+        let dir = super::super::test_workspace_dir().expect("创建临时目录失败");
+        let path_str = dir.path().join("bad.xlsx").to_string_lossy().to_string();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let err = rt
+            .block_on(WriteExcel.execute(serde_json::json!({
+                "path": &path_str,
+                "data": [["A"]],
+                "sheets": [{"name": "S1", "data": [["B"]]}]
+            })))
+            .expect_err("data 与 sheets 同时提供应报错");
+        assert!(err.to_string().contains("只能提供一个"), "错误信息: {err}");
     }
 }

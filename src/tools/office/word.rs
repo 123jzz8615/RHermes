@@ -65,23 +65,7 @@ impl Tool for ReadDocx {
                     }
                     DocumentChild::Table(t) => {
                         para_count += 1;
-                        text.push_str("[表格]\n");
-                        for tchild in &t.rows {
-                            use docx_rs::TableChild;
-                            let TableChild::TableRow(row) = tchild;
-                            for tcell in &row.cells {
-                                use docx_rs::TableRowChild;
-                                let TableRowChild::TableCell(cell) = tcell;
-                                for content in &cell.children {
-                                    use docx_rs::TableCellContent;
-                                    if let TableCellContent::Paragraph(p) = content {
-                                        extract_text_from_paragraph(p, &mut text);
-                                        text.push('\t');
-                                    }
-                                }
-                            }
-                            text.push('\n');
-                        }
+                        extract_table_text(t, &mut text, 0);
                     }
                     _ => {}
                 }
@@ -105,6 +89,38 @@ impl Tool for ReadDocx {
         .map_err(ToolError::ExecutionFailed)?;
 
         Ok(result)
+    }
+}
+
+/// 递归提取表格文本；嵌套表格按层级缩进，避免内容被丢弃
+fn extract_table_text(table: &docx_rs::Table, text: &mut String, depth: usize) {
+    use docx_rs::{TableCellContent, TableChild, TableRowChild};
+
+    text.push_str("[表格]\n");
+    for tchild in &table.rows {
+        let TableChild::TableRow(row) = tchild;
+        for tcell in &row.cells {
+            let TableRowChild::TableCell(cell) = tcell;
+            for content in &cell.children {
+                match content {
+                    TableCellContent::Paragraph(p) => {
+                        for _ in 0..depth {
+                            text.push_str("  ");
+                        }
+                        extract_text_from_paragraph(p, text);
+                        text.push('\t');
+                    }
+                    TableCellContent::Table(nested) => {
+                        for _ in 0..depth {
+                            text.push_str("  ");
+                        }
+                        extract_table_text(nested, text, depth + 1);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        text.push('\n');
     }
 }
 
@@ -163,8 +179,7 @@ impl Tool for WriteDocx {
         "write_docx".into()
     }
     fn description(&self) -> String {
-        "将内容写入 Word(.docx) 文件，支持简单 Markdown 语法（#/##/### 标题、**加粗**、列表）"
-            .into()
+        "将内容写入 Word(.docx) 文件，支持简单 Markdown 语法（#/##/### 标题、**加粗**、有序/无序列表、表格、[TOC] 目录）".into()
     }
     fn parallel_safe(&self) -> bool {
         false
@@ -188,27 +203,60 @@ impl Tool for WriteDocx {
         // 边界校验之后再建目录，避免新建目录放宽工作目录限制
         ensure_parent_dir(&abs).await?;
 
-        let result = tokio::task::spawn_blocking(move || -> Result<usize, String> {
-            use docx_rs::{Docx, Paragraph};
+        let result = tokio::task::spawn_blocking(move || -> Result<(usize, usize), String> {
+            use docx_rs::{Docx, Paragraph, TableOfContents};
 
             let mut docx = Docx::new();
-            let mut para_count = 0;
+            // 预置标题样式与项目符号/编号定义，否则 pStyle 指向不存在的样式
+            docx = register_styles(docx);
+            docx = register_numbering(docx);
 
-            for line in content.lines() {
-                let trimmed = line.trim();
+            let mut para_count = 0usize;
+            let mut table_count = 0usize;
+            let lines: Vec<&str> = content.lines().collect();
+            let mut i = 0usize;
+
+            while i < lines.len() {
+                let trimmed = lines[i].trim();
+
+                // [TOC] 插入目录域（Word 打开后按 F9 更新页码）
+                if trimmed == "[TOC]" {
+                    docx = docx
+                        .add_table_of_contents(TableOfContents::new().heading_styles_range(1, 3));
+                    i += 1;
+                    continue;
+                }
+
+                // GFM 表格：表头 + |---| 分隔行 + 连续管道行
+                if is_table_header(&lines, i) {
+                    let columns = split_table_row(trimmed).len();
+                    let mut rows = vec![build_table_row(trimmed, true)];
+                    i += 2; // 跳过表头与分隔行
+                    while i < lines.len() {
+                        let row = lines[i].trim();
+                        if !row.starts_with('|') || split_table_row(row).len() != columns {
+                            break;
+                        }
+                        rows.push(build_table_row(row, false));
+                        i += 1;
+                    }
+                    docx = docx.add_table(docx_rs::Table::new(rows));
+                    table_count += 1;
+                    continue;
+                }
 
                 // 跳过空行（添加空段落保持间距）
                 if trimmed.is_empty() {
                     docx = docx.add_paragraph(Paragraph::new());
                     para_count += 1;
+                    i += 1;
                     continue;
                 }
 
                 let (style, text) = parse_markdown_line(trimmed);
-
-                let paragraph = build_paragraph(&style, &text);
-                docx = docx.add_paragraph(paragraph);
+                docx = docx.add_paragraph(build_paragraph(&style, &text));
                 para_count += 1;
+                i += 1;
             }
 
             let file = std::fs::File::create(&abs).map_err(|e| format!("创建文件失败: {e}"))?;
@@ -216,14 +264,74 @@ impl Tool for WriteDocx {
                 .pack(file)
                 .map_err(|e| format!("生成 docx 失败: {e}"))?;
 
-            Ok(para_count)
+            Ok((para_count, table_count))
         })
         .await
         .map_err(|e| ToolError::ExecutionFailed(format!("docx 写入线程崩溃: {e}")))?
         .map_err(ToolError::ExecutionFailed)?;
 
-        Ok(format!("✅ 已生成 {path} ({count} 段落)", count = result))
+        Ok(format!(
+            "✅ 已生成 {path} ({} 段落, {} 表格)",
+            result.0, result.1
+        ))
     }
+}
+
+/// 注册文档自带样式（默认 styles.xml 只有 Normal）
+fn register_styles(docx: docx_rs::Docx) -> docx_rs::Docx {
+    use docx_rs::{Style, StyleType};
+
+    docx.add_style(
+        Style::new("Heading1", StyleType::Paragraph)
+            .name("heading 1")
+            .based_on("Normal")
+            .bold()
+            .size(32)
+            .outline_lvl(0),
+    )
+    .add_style(
+        Style::new("Heading2", StyleType::Paragraph)
+            .name("heading 2")
+            .based_on("Normal")
+            .bold()
+            .size(28)
+            .outline_lvl(1),
+    )
+    .add_style(
+        Style::new("Heading3", StyleType::Paragraph)
+            .name("heading 3")
+            .based_on("Normal")
+            .bold()
+            .size(24)
+            .outline_lvl(2),
+    )
+}
+
+/// 注册列表编号：1 = 无序项目符号，2 = 十进制编号
+fn register_numbering(docx: docx_rs::Docx) -> docx_rs::Docx {
+    use docx_rs::{AbstractNumbering, Level, LevelJc, LevelText, NumberFormat, Numbering, Start};
+
+    let bullet = Level::new(
+        0,
+        Start::new(1),
+        NumberFormat::new("bullet"),
+        LevelText::new("•"),
+        LevelJc::new("left"),
+    )
+    .indent(Some(360), None, None, None);
+    let decimal = Level::new(
+        0,
+        Start::new(1),
+        NumberFormat::new("decimal"),
+        LevelText::new("%1."),
+        LevelJc::new("left"),
+    )
+    .indent(Some(360), None, None, None);
+
+    docx.add_abstract_numbering(AbstractNumbering::new(1).add_level(bullet))
+        .add_numbering(Numbering::new(1, 1))
+        .add_abstract_numbering(AbstractNumbering::new(2).add_level(decimal))
+        .add_numbering(Numbering::new(2, 2))
 }
 
 /// Markdown 行的样式
@@ -231,7 +339,8 @@ enum MdStyle {
     Heading1,
     Heading2,
     Heading3,
-    ListItem,
+    BulletItem,
+    NumberedItem,
     Normal,
 }
 
@@ -244,25 +353,96 @@ fn parse_markdown_line(line: &str) -> (MdStyle, String) {
     } else if line.starts_with("# ") {
         (MdStyle::Heading1, line[2..].to_string())
     } else if line.starts_with("- ") || line.starts_with("* ") {
-        // 用 ASCII 项目符号避免编码问题
-        (MdStyle::ListItem, format!("- {}", &line[2..]))
+        (MdStyle::BulletItem, line[2..].to_string())
+    } else if let Some(text) = strip_numbered_prefix(line) {
+        (MdStyle::NumberedItem, text)
     } else {
         (MdStyle::Normal, line.to_string())
     }
 }
 
+/// 识别 `1. 内容` / `12. 内容`，返回去掉序号后的正文
+fn strip_numbered_prefix(line: &str) -> Option<String> {
+    let idx = line.find(". ")?;
+    let (number, rest) = line.split_at(idx);
+    if !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()) {
+        Some(rest[2..].to_string())
+    } else {
+        None
+    }
+}
+
+/// 判断第 idx 行是否为 GFM 表格表头（下一行是列数一致的分隔行）
+fn is_table_header(lines: &[&str], idx: usize) -> bool {
+    let header = lines[idx].trim();
+    if !header.starts_with('|') {
+        return false;
+    }
+    let Some(separator) = lines.get(idx + 1).map(|line| line.trim()) else {
+        return false;
+    };
+    if !separator.starts_with('|') {
+        return false;
+    }
+    let columns = split_table_row(header).len();
+    let cells = split_table_row(separator);
+    columns > 0 && cells.len() == columns && cells.iter().all(|c| is_separator_cell(c))
+}
+
+/// 分隔单元格：允许 `---` / `:---` / `---:` / `:---:`
+fn is_separator_cell(cell: &str) -> bool {
+    let cell = cell.trim();
+    let core = cell.strip_prefix(':').unwrap_or(cell);
+    let core = core.strip_suffix(':').unwrap_or(core);
+    core.len() >= 3 && core.chars().all(|c| c == '-')
+}
+
+/// 拆分 `| a | b |`（允许省略首尾竖线）
+fn split_table_row(line: &str) -> Vec<String> {
+    let line = line.trim();
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let line = line.strip_suffix('|').unwrap_or(line);
+    line.split('|')
+        .map(|cell| cell.trim().to_string())
+        .collect()
+}
+
+/// 构建表格行；表头单元格加粗
+fn build_table_row(line: &str, header: bool) -> docx_rs::TableRow {
+    use docx_rs::{Paragraph, Run, TableCell, TableRow};
+
+    let cells = split_table_row(line)
+        .into_iter()
+        .map(|text| {
+            let mut para = Paragraph::new();
+            for (segment, bold) in parse_bold_segments(&text) {
+                let mut run = Run::new().add_text(segment);
+                if bold || header {
+                    run = run.bold();
+                }
+                para = para.add_run(run);
+            }
+            TableCell::new().add_paragraph(para)
+        })
+        .collect();
+
+    TableRow::new(cells)
+}
+
 /// 根据样式构建 docx 段落（解析 **加粗**）
 fn build_paragraph(style: &MdStyle, text: &str) -> docx_rs::Paragraph {
-    use docx_rs::Paragraph;
+    use docx_rs::{IndentLevel, NumberingId, Paragraph};
 
     let mut para = Paragraph::new();
 
-    // 设置标题样式
+    // 设置标题样式；列表挂接编号定义
     match style {
         MdStyle::Heading1 => para = para.style("Heading1"),
         MdStyle::Heading2 => para = para.style("Heading2"),
         MdStyle::Heading3 => para = para.style("Heading3"),
-        _ => {}
+        MdStyle::BulletItem => para = para.numbering(NumberingId::new(1), IndentLevel::new(0)),
+        MdStyle::NumberedItem => para = para.numbering(NumberingId::new(2), IndentLevel::new(0)),
+        MdStyle::Normal => {}
     }
 
     // 解析 **加粗** 段落
@@ -407,5 +587,116 @@ mod tests {
             "错误信息应说明越界，实际: {err}"
         );
         assert!(!outside_dir.exists(), "越界路径不应被创建目录");
+    }
+
+    /// 4.3-G：GFM 表格转为真实 Word 表格
+    #[test]
+    fn test_write_docx_markdown_table() {
+        let dir = super::super::test_workspace_dir().expect("创建临时目录失败");
+        let path_str = dir.path().join("table.docx").to_string_lossy().to_string();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(WriteDocx.execute(serde_json::json!({
+            "path": &path_str,
+            "content": "# 报表
+
+| 姓名 | 年龄 |
+| --- | ---: |
+| 张三 | 28 |
+| 李四 | 35 |"
+        })))
+        .expect("写入失败");
+
+        let content = rt
+            .block_on(ReadDocx.execute(serde_json::json!({ "path": &path_str })))
+            .expect("读取失败");
+        assert!(content.contains("[表格]"), "缺少表格标记: {content}");
+        assert!(content.contains("姓名"), "表头缺失: {content}");
+        assert!(content.contains("张三"), "表体缺失: {content}");
+    }
+
+    /// 4.3-H/J：标题样式、列表编号与 TOC 域都写入包内
+    #[test]
+    fn test_write_docx_styles_numbering_and_toc() {
+        use std::io::Read;
+
+        let dir = super::super::test_workspace_dir().expect("创建临时目录失败");
+        let path_str = dir.path().join("styled.docx").to_string_lossy().to_string();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(WriteDocx.execute(serde_json::json!({
+            "path": &path_str,
+            "content": "[TOC]
+# 标题
+- 项目
+1. 步骤"
+        })))
+        .expect("写入失败");
+
+        let file = std::fs::File::open(&path_str).expect("打开 docx 失败");
+        let mut archive = zip::ZipArchive::new(file).expect("解析 zip 失败");
+
+        let mut styles = String::new();
+        archive
+            .by_name("word/styles.xml")
+            .expect("缺少 styles.xml")
+            .read_to_string(&mut styles)
+            .unwrap();
+        assert!(styles.contains("Heading1"), "缺少 Heading1 样式定义");
+
+        assert!(
+            archive.by_name("word/numbering.xml").is_ok(),
+            "缺少 numbering.xml"
+        );
+
+        let mut document = String::new();
+        archive
+            .by_name("word/document.xml")
+            .expect("缺少 document.xml")
+            .read_to_string(&mut document)
+            .unwrap();
+        assert!(document.contains("TOC"), "缺少 TOC 域");
+        assert!(document.contains("numId"), "列表未挂接编号");
+    }
+
+    #[test]
+    fn test_table_syntax_helpers() {
+        let lines = ["| 姓名 | 年龄 |", "| --- | ---: |", "| 张三 | 28 |"];
+        assert!(is_table_header(&lines, 0));
+        assert!(is_separator_cell(":---:"));
+        assert!(!is_separator_cell("---a"));
+        assert_eq!(split_table_row("| a | b |"), vec!["a", "b"]);
+        assert_eq!(strip_numbered_prefix("12. 步骤").as_deref(), Some("步骤"));
+        assert_eq!(strip_numbered_prefix("a. 不是列表"), None);
+    }
+
+    /// 4.3-J：嵌套表格内容不能被跳过
+    #[test]
+    fn test_read_docx_nested_table() {
+        use docx_rs::{Docx, Paragraph, Run, Table, TableCell, TableRow};
+
+        let dir = super::super::test_workspace_dir().expect("创建临时目录失败");
+        let path_str = dir.path().join("nested.docx").to_string_lossy().to_string();
+
+        let inner =
+            Table::new(vec![TableRow::new(vec![TableCell::new().add_paragraph(
+                Paragraph::new().add_run(Run::new().add_text("内层单元格")),
+            )])]);
+        let outer = Table::new(vec![TableRow::new(vec![TableCell::new().add_table(inner)])]);
+        let file = std::fs::File::create(&path_str).expect("创建文件失败");
+        Docx::new()
+            .add_table(outer)
+            .build()
+            .pack(file)
+            .expect("生成 docx 失败");
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let content = rt
+            .block_on(ReadDocx.execute(serde_json::json!({ "path": &path_str })))
+            .expect("读取失败");
+        assert!(
+            content.contains("内层单元格"),
+            "嵌套表格内容丢失: {content}"
+        );
     }
 }

@@ -1,11 +1,11 @@
 {
   "version": "0.8.7",
-  "generated": "2026-12-12",
+  "generated": "2026-12-13",
   "totals": {
     "files": 96,
-    "lines": 55222,
+    "lines": 56081,
     "pub_fns": 587,
-    "tests": 653,
+    "tests": 662,
     "traits": [
       "Channel",
       "EventSink",
@@ -208,9 +208,9 @@
     },
     "tools": {
       "files": 18,
-      "lines": 10684,
+      "lines": 11543,
       "pub_fns": 73,
-      "tests": 111,
+      "tests": 120,
       "traits": [
         "Tool",
         "SearchEngine"
@@ -1338,7 +1338,7 @@
       "tests": 19
     },
     "tools/builtin.rs": {
-      "lines": 4523,
+      "lines": 4530,
       "deps": [
         "api",
         "core",
@@ -1432,7 +1432,7 @@
       "tests": 5
     },
     "tools/office/excel.rs": {
-      "lines": 406,
+      "lines": 507,
       "deps": [
         "tools"
       ],
@@ -1443,7 +1443,7 @@
         "WriteExcel"
       ],
       "pub_traits": [],
-      "tests": 4
+      "tests": 6
     },
     "tools/office/mod.rs": {
       "lines": 74,
@@ -1461,20 +1461,21 @@
       "tests": 0
     },
     "tools/office/pptx.rs": {
-      "lines": 176,
+      "lines": 636,
       "deps": [
         "tools"
       ],
       "mods": [],
       "pub_fns": 0,
       "pub_structs": [
-        "ReadPptx"
+        "ReadPptx",
+        "WritePptx"
       ],
       "pub_traits": [],
-      "tests": 2
+      "tests": 5
     },
     "tools/office/word.rs": {
-      "lines": 411,
+      "lines": 702,
       "deps": [
         "tools"
       ],
@@ -1485,7 +1486,7 @@
         "WriteDocx"
       ],
       "pub_traits": [],
-      "tests": 5
+      "tests": 9
     },
     "tools/registry.rs": {
       "lines": 503,
