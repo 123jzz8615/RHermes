@@ -16,6 +16,7 @@
 - **Office 写入工具补齐受保护文件检查，`write_pptx` 改为原子替换**：`write_pptx` / `write_docx` / `write_excel` 此前只校验工作目录边界，可把工作目录内的 `.env` / `config.toml` 覆盖成文档；现按 `write_file` 的受保护名单拒绝，`.env/.` 这类归一后才撞名的写法、经符号链接别名指向受保护文件的目标同样拦截（`read_docx` / `read_excel` / `read_pptx` 与写入工具共用这一校验）。`write_pptx` 改为先在内存生成、再写 tmp + rename 原子替换：生成失败不再毁掉原有文件，tmp 路径已被占用（含符号链接）时直接报错、不覆盖也不跟随，失败不留半截文件；标题 / 要点里的 XML 非法字符（换页符、垂直制表符等）替换为 U+FFFD，不再生成损坏的 PPTX。补强 docx 目录域、xlsx 公式两处测试断言。
 - **文档**：`CLAUDE.md` 与帮助文档中的 `rhermes code` / `rhermes code --resume` 改为实际的 `rhermes` / `rhermes --resume`（`code` 子命令已于 `6af467e` 主动移除，不带子命令直接进入 TUI）。
 - **部署**：以上修复已重新构建 release 并部署到 `e:\ai\new\`（SHA256 `B0DD7F13697AE70358E37CD4CB33A70CEF2BB38786D9A10392C3F89CF2FF1913`，旧文件备份在 `target/tmp/deploy-backup/`）。`cargo test` 实测 683 项通过（681 单测 + 2 集成，另 3 项需凭证默认忽略），Linux 上单测 680 项通过。
+- **`write_file` 补上解析后的受保护文件复检（2026-12-17）**：此前只对原始写法做字面检查，`.env/.` 在所有平台、Windows 下目标已存在时的 `.env.`（尾点 / 尾空格）与 8.3 短名 `ENV~1` 都能绕过，把工作目录内的 `.env` / `config.toml` 写坏（短名那一种落盘后文件名会变成 `ENV~1`，且取决于所在卷是否启用 8.3 短名）。现在路径解析结果再查一次名单，目标已存在时按真实目标再查，都赶在建目录 / 写 tmp 之前；这步复检抽成 `check_protected_write_target`，Office 写入 / 读取工具改为共用。新增 3 项单测（修复前 `.env/.` 与 `.env.` 两个用例在 Windows 上均未被拒绝）；别名链接用例需要建链权限，已在 Linux 上执行通过。**尚未处理**（已知，待定）：① 受保护文件不存在时，Windows 的尾点 / 尾空格写法（`.env.`、`.env `）仍会新建出真正的 `.env`，内容就是模型给的，`config.toml:` 这类数据流写法会留下一个空的 `config.toml`；② `<目标>.write_file.tmp` 若被预先放置成链接（Windows 硬链接、Unix 符号链接），写入会落到链接指向的文件上；③ 对已存在的受保护文件用 `.env:backup` 写法，主内容不会被改，但会短暂建出一个数据流并以 IO 错误收场。
 
 ## v0.8.7 — 2026-12-12
 

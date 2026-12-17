@@ -36,20 +36,10 @@ fn check_workspace(path: &str) -> Result<String, String> {
         .to_string_lossy()
         .to_string();
 
-    // 解析结果再查一次受保护名单：`.env/.` 这类写法字面上不是受保护路径，归一后正是 `.env`
-    if crate::tools::builtin::is_protected_path(&abs) {
-        return Err(protected_err(path));
-    }
+    // 解析结果再查一次受保护名单（`.env/.` 归一后正是 `.env`；目标已存在时按真实目标再查），
+    // 与 write_file 共用同一复检
+    crate::tools::builtin::check_protected_write_target(path, &abs)?;
 
-    // 目标已存在时再看符号链接的真实目标：工作目录内的别名链接可以指向 .env，
-    // 而建文件时会跟随链接截断真实文件（write_file 走 tmp + rename，只会替换链接本身）
-    if let Ok(real) = std::path::Path::new(&abs).canonicalize() {
-        if crate::tools::builtin::is_protected_path(&real.to_string_lossy()) {
-            return Err(format!(
-                "⛔ 安全策略: 路径 '{path}' 经链接解析后指向受保护文件（配置/密钥/系统文件），不可通过 Agent 修改。"
-            ));
-        }
-    }
     Ok(abs)
 }
 

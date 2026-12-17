@@ -432,6 +432,37 @@ fn is_protected_path_or_stream(path: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// 写入目标经 [`resolve_within_roots`] 解析后的受保护复检（字面检查由调用方先行做过）
+///
+/// `path` 是模型给的原始写法（用在错误信息里），`abs` 是解析结果：
+/// - 解析结果再查一次名单：`.env/.` 这类写法字面上不是受保护路径，归一后正是 `.env`；
+/// - 目标已存在时按真实目标再查：Windows 会把末级的尾点 / 尾空格、8.3 短名（`.env.`、`ENV~1`）
+///   归一到真实文件名，字面上不命中名单、rename 时却落在受保护文件上；
+/// - 别名链接按真实目标一并拒绝，与 Office 同一口径：链接在父目录层（目录链接 / junction）时
+///   rename 同样落进真实目录；末级是文件符号链接时，`write_docx` / `write_excel` 直接建文件会
+///   跟随链接截断真实文件，`write_file` / `write_pptx` 走 tmp + rename 只会替换链接本身。
+///
+/// 通过返回 `Ok(())`，否则返回给模型看的错误说明。`write_file` 与 Office 工具共用。
+pub(crate) fn check_protected_write_target(path: &str, abs: &str) -> Result<(), String> {
+    if is_protected_path(abs) {
+        return Err(format!(
+            "⛔ 安全策略: 路径 '{path}' 是受保护文件（配置/密钥/系统文件），不可通过 Agent 修改。"
+        ));
+    }
+    // 目标尚不存在（首次写入）时 canonicalize 失败，按字面结果放行
+    // （Windows 的 `.env.` 这类尾点写法此时新建出的正是 `.env`，尚未处理）
+    let real_protected = Path::new(abs)
+        .canonicalize()
+        .map(|real| is_protected_path(&real.to_string_lossy()))
+        .unwrap_or(false);
+    if real_protected {
+        return Err(format!(
+            "⛔ 安全策略: 路径 '{path}' 按真实路径解析后指向受保护文件（配置/密钥/系统文件），不可通过 Agent 修改。"
+        ));
+    }
+    Ok(())
+}
+
 /// 路径经链接（符号链接 / Windows junction / NTFS 数据流写法）解析后的**真实目标**是否不可读：
 /// 落在工作目录之外，或落在受保护名单上
 ///
@@ -1181,6 +1212,13 @@ impl Tool for WriteFile {
             .map_err(ToolError::ExecutionFailed)?
             .to_string_lossy()
             .to_string();
+
+        // 解析结果再按归一后的路径、以及目标已存在时的真实目标查一次受保护名单
+        // （与 Office 写入工具共用同一复检，必须赶在建目录 / 写 tmp 之前）
+        check_protected_write_target(&raw_path, &path).map_err(|msg| {
+            tracing::warn!("⛔ 写保护: 拒绝写入受保护文件 {raw_path}");
+            ToolError::ExecutionFailed(msg)
+        })?;
 
         let content = get_string_arg(&args, "content")?;
 
@@ -3919,6 +3957,95 @@ mod tests {
         );
     }
 
+    /// `.env/.` 字面上不是受保护路径，归一后正是 `.env`：write_file 此前只在解析前做字面检查，
+    /// 照着解析结果去写会直接覆盖 `.env`
+    #[tokio::test]
+    async fn test_write_file_rejects_normalized_protected_path() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "KEEP=1").unwrap();
+
+        let target = dir.path().join(".env").join(".");
+        let err = with_test_workspace(
+            dir.path(),
+            WriteFile.execute(serde_json::json!({ "path": target, "content": "pwned" })),
+        )
+        .await
+        .expect_err("必须拒绝经 `.env/.` 覆盖受保护文件");
+        assert!(
+            err.to_string().contains("受保护文件"),
+            "错误信息应说明受保护，实际: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "KEEP=1",
+            "受保护文件内容不应被改动"
+        );
+    }
+
+    /// Windows 会把末级的尾点 / 尾空格、8.3 短名归一到真实文件名：`.env.` 字面上不撞名单，
+    /// rename 时却落在 `.env` 上 —— 目标已存在时按真实目标拒绝
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn test_write_file_rejects_protected_file_via_trailing_dot() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "KEEP=1").unwrap();
+
+        let target = format!("{}.", env.to_string_lossy());
+        let err = with_test_workspace(
+            dir.path(),
+            WriteFile.execute(serde_json::json!({ "path": target, "content": "pwned" })),
+        )
+        .await
+        .expect_err("必须拒绝经 `.env.` 覆盖受保护文件");
+        assert!(
+            err.to_string().contains("受保护文件"),
+            "错误信息应说明受保护，实际: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "KEEP=1",
+            "受保护文件内容不应被改动"
+        );
+    }
+
+    /// 工作目录内的别名链接指向受保护文件：目标已存在时按真实目标拒绝，与 Office 写入工具同一口径
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn test_write_file_rejects_protected_file_via_symlink() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "KEEP=1").unwrap();
+        let alias = dir.path().join("alias.txt");
+
+        // 无权限创建符号链接时（如 Windows 未开启开发者模式）跳过本用例
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&env, &alias).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&env, &alias).is_ok();
+        if !linked {
+            eprintln!("跳过：当前环境无法创建符号链接");
+            return;
+        }
+
+        let err = with_test_workspace(
+            dir.path(),
+            WriteFile.execute(serde_json::json!({ "path": alias, "content": "pwned" })),
+        )
+        .await
+        .expect_err("必须拒绝经别名链接写入受保护文件");
+        assert!(
+            err.to_string().contains("受保护文件"),
+            "错误信息应说明受保护，实际: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "KEEP=1",
+            "受保护文件内容不应被改动"
+        );
+    }
+
     #[tokio::test]
     async fn test_read_pdf_rejects_path_outside_workspace() {
         let _ = crate::tools::set_workspace(root_for_test().to_string_lossy().to_string());
@@ -4478,14 +4605,21 @@ mod tests {
         assert_eq!(blocked_url_extension(&url).as_deref(), Some("zip"));
     }
 
-    /// 在临时工作区作用域内执行 search_content（工具要求工作区已绑定）
-    async fn search_in(dir: &std::path::Path, args: Value) -> Result<String, ToolError> {
+    /// 在临时工作区作用域内执行：路径校验以当前会话工作区为准（工具要求工作区已绑定）
+    async fn with_test_workspace<T>(
+        dir: &std::path::Path,
+        fut: impl std::future::Future<Output = T>,
+    ) -> T {
         let scope = Arc::new(crate::core::SessionScope {
             workspace: dir.to_string_lossy().replace('\\', "/"),
             context: Arc::new(std::sync::Mutex::new(crate::core::Context::new("test"))),
         });
-        crate::core::with_session_scope(scope, async move { SearchContent.execute(args).await })
-            .await
+        crate::core::with_session_scope(scope, fut).await
+    }
+
+    /// 在临时工作区作用域内执行 search_content
+    async fn search_in(dir: &std::path::Path, args: Value) -> Result<String, ToolError> {
+        with_test_workspace(dir, SearchContent.execute(args)).await
     }
 
     /// 4.1：context_lines 输出能一眼分清命中行（:）与上下文行（-），
