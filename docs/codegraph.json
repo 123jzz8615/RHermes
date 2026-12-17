@@ -3,9 +3,9 @@
   "generated": "2026-12-17",
   "totals": {
     "files": 96,
-    "lines": 56752,
+    "lines": 56876,
     "pub_fns": 587,
-    "tests": 681,
+    "tests": 684,
     "traits": [
       "Channel",
       "EventSink",
@@ -208,9 +208,9 @@
     },
     "tools": {
       "files": 18,
-      "lines": 12180,
+      "lines": 12304,
       "pub_fns": 73,
-      "tests": 138,
+      "tests": 141,
       "traits": [
         "Tool",
         "SearchEngine"
@@ -1338,7 +1338,7 @@
       "tests": 19
     },
     "tools/builtin.rs": {
-      "lines": 4863,
+      "lines": 4997,
       "deps": [
         "api",
         "core",
@@ -1378,7 +1378,7 @@
         "McpConnectReport"
       ],
       "pub_traits": [],
-      "tests": 49
+      "tests": 52
     },
     "tools/dispatcher.rs": {
       "lines": 457,
@@ -1446,7 +1446,7 @@
       "tests": 6
     },
     "tools/office/mod.rs": {
-      "lines": 180,
+      "lines": 170,
       "deps": [
         "tools"
       ],
