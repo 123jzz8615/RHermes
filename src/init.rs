@@ -679,14 +679,9 @@ fn select_model(
 
             if idx == custom_idx {
                 // 自定义输入
-                let default_name = if !existing_model.is_empty() {
-                    existing_model.to_string()
-                } else {
-                    "deepseek-v4-flash".to_string()
-                };
                 Input::with_theme(&ColorfulTheme::default())
                     .with_prompt("输入模型名称")
-                    .default(default_name)
+                    .default(fallback_default_model(provider_name, existing_model))
                     .interact_text()?
             } else {
                 models[idx].clone()
@@ -753,11 +748,7 @@ fn select_model_fallback(
         }
         _ => {
             // ollama / lmstudio / newapi / 自定义 provider → 直接输入模型名
-            let default_name = if !existing_model.is_empty() {
-                existing_model.to_string()
-            } else {
-                "llama3.2".to_string()
-            };
+            let default_name = fallback_default_model(provider_name, existing_model);
             let model: String = Input::with_theme(&ColorfulTheme::default())
                 .with_prompt("输入模型名称")
                 .default(default_name)
@@ -774,14 +765,9 @@ fn select_model_fallback(
         .interact()?;
 
     let model = if model_idx == model_options.len() - 1 {
-        let default_name = if !existing_model.is_empty() {
-            existing_model.to_string()
-        } else {
-            "deepseek-v4-flash".to_string()
-        };
         Input::with_theme(&ColorfulTheme::default())
             .with_prompt("输入模型名称")
-            .default(default_name)
+            .default(fallback_default_model(provider_name, existing_model))
             .interact_text()?
     } else {
         model_options[model_idx]
@@ -791,6 +777,22 @@ fn select_model_fallback(
     };
 
     Ok(model)
+}
+
+/// 向导里「输入模型名称」对话框的默认值（按 provider 区分）
+///
+/// 已配置的模型优先；否则本地运行时（ollama / lmstudio）沿用本地模型名，
+/// 其余（deepseek / newapi / 自定义 …）与配置默认模型保持一致，
+/// 避免把 Ollama 的模型名写进云端 provider 的配置、或反过来。
+fn fallback_default_model(provider_name: &str, existing_model: &str) -> String {
+    if !existing_model.is_empty() {
+        return existing_model.to_string();
+    }
+    if matches!(provider_name, "ollama" | "lmstudio") {
+        "llama3.2".to_string()
+    } else {
+        "deepseek-v4-flash".to_string()
+    }
 }
 
 /// 跳过 AI 提供商配置，直接进入系统配置（保留已有 Provider 配置）
@@ -880,4 +882,36 @@ fn run_init_skip_provider(
     println!("└────────────────────────────────────────────┘");
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fallback_default_model;
+
+    /// 1.1：在线查询失败时，云端 provider 的兜底默认模型不能再是 Ollama 的 llama3.2
+    #[test]
+    fn test_fallback_default_model_by_provider() {
+        // 云端 / 代理 / 自定义 provider → 与配置默认模型一致
+        for provider in ["deepseek", "newapi", "moonshot", "custom"] {
+            assert_eq!(
+                fallback_default_model(provider, ""),
+                "deepseek-v4-flash",
+                "{provider}"
+            );
+        }
+        // 本地运行时沿用本地模型名
+        for provider in ["ollama", "lmstudio"] {
+            assert_eq!(
+                fallback_default_model(provider, ""),
+                "llama3.2",
+                "{provider}"
+            );
+        }
+        // 已配置的模型始终优先（直接回车即保留原值）
+        assert_eq!(fallback_default_model("ollama", "qwen3:8b"), "qwen3:8b");
+        assert_eq!(
+            fallback_default_model("deepseek", "deepseek-v4-pro"),
+            "deepseek-v4-pro"
+        );
+    }
 }
