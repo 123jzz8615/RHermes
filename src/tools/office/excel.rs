@@ -487,6 +487,19 @@ mod tests {
             })))
             .expect("读取失败");
         assert!(content.contains("合计"), "公式行缺失: {content}");
+
+        // 公式单元格真的写成了公式 + 缓存结果（不是把对象当文本写出去）
+        use std::io::Read as _;
+        let file = std::fs::File::open(&path_str).expect("打开 xlsx 失败");
+        let mut archive = zip::ZipArchive::new(file).expect("解析 zip 失败");
+        let mut sheet1 = String::new();
+        archive
+            .by_name("xl/worksheets/sheet1.xml")
+            .expect("缺少第一个工作表")
+            .read_to_string(&mut sheet1)
+            .unwrap();
+        assert!(sheet1.contains("<f>SUM(B2:B3)</f>"), "公式未写入: {sheet1}");
+        assert!(sheet1.contains("<v>30</v>"), "公式缓存结果未写入: {sheet1}");
     }
 
     #[test]

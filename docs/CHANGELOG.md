@@ -13,6 +13,7 @@
 ### 修复
 - **`search_content` 补齐受保护文件与边界校验（2026-12-17）**：此前显式指定 `.env` / `config.toml` 等受保护文件可直接搜索，目录遍历（`hidden(false)`）也会把这类隐藏文件搜出来，还会读出**指向工作目录外的文件符号链接**的内容（`read_file` 对同一路径会拒绝）。现在显式路径指向受保护文件时直接报错，遍历到的受保护文件跳过；符号链接条目按 `canonicalize` 后的真实目标判断，出**当前会话**工作目录或落在受保护名单即跳过（工作目录内 `notes.txt -> .env` 这类别名链接同样拦截；目录链接 / junction 遍历器本来就不进入，本轮同样按真实目标跳过条目本身）；NTFS 数据流写法（默认流 `.env::$DATA`、命名流 `.env:backup`）按文件本体判断。新增 9 项单测；符号链接用例需要建链权限，已在 Linux 上执行通过，无权限的环境（如未开开发者模式的 Windows）自动跳过；NTFS 数据流用例仅在 Windows 上执行。
 - **init 向导输入框的默认模型按 provider 区分**：在线查询模型列表失败时，`deepseek` / `newapi` / 自定义 provider 的输入框默认值由 Ollama 的 `llama3.2` 改为与配置默认值一致的 `deepseek-v4-flash`；在线查询成功后选「自定义输入」时，`ollama` / `lmstudio` 的默认值由云端模型名改为 `llama3.2`（已配置的模型仍优先）。`init.rs` 补首个单测。
+- **Office 写入工具补齐受保护文件检查，`write_pptx` 改为原子替换**：`write_pptx` / `write_docx` / `write_excel` 此前只校验工作目录边界，可把工作目录内的 `.env` / `config.toml` 覆盖成文档；现按 `write_file` 的受保护名单拒绝，`.env/.` 这类归一后才撞名的写法、经符号链接别名指向受保护文件的目标同样拦截（`read_docx` / `read_excel` / `read_pptx` 与写入工具共用这一校验）。`write_pptx` 改为先在内存生成、再写 tmp + rename 原子替换：生成失败不再毁掉原有文件，tmp 路径已被占用（含符号链接）时直接报错、不覆盖也不跟随，失败不留半截文件；标题 / 要点里的 XML 非法字符（换页符、垂直制表符等）替换为 U+FFFD，不再生成损坏的 PPTX。补强 docx 目录域、xlsx 公式两处测试断言。
 
 ## v0.8.7 — 2026-12-12
 

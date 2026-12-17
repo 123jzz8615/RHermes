@@ -655,7 +655,12 @@ mod tests {
             .expect("缺少 document.xml")
             .read_to_string(&mut document)
             .unwrap();
-        assert!(document.contains("TOC"), "缺少 TOC 域");
+        // TOC 应写成域代码，而不是把 `[TOC]` 字面量当普通段落输出
+        assert!(document.contains("instrText"), "缺少 TOC 域: {document}");
+        assert!(
+            !document.contains("[TOC]"),
+            "TOC 标记被当成普通文本: {document}"
+        );
         assert!(document.contains("numId"), "列表未挂接编号");
     }
 

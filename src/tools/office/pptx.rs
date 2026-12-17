@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use serde_json::Value;
+use tokio::io::AsyncWriteExt;
 
 use crate::tools::office::{check_workspace, ensure_parent_dir};
 use crate::tools::{ParamDef, ParamType, Tool, ToolError};
@@ -228,13 +229,40 @@ impl Tool for WritePptx {
         ensure_parent_dir(&abs).await?;
 
         let count = specs.len();
-        tokio::task::spawn_blocking(move || -> Result<(), String> {
-            let file = std::fs::File::create(&abs).map_err(|e| format!("创建文件失败: {e}"))?;
-            build_pptx(file, &specs)
+        // 先在内存里拼完整个包：生成中途失败不会在目标路径留下半截文件，
+        // 也不会毁掉那里原有的 PPT
+        let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+            let mut buf = std::io::Cursor::new(Vec::new());
+            build_pptx(&mut buf, &specs)?;
+            Ok(buf.into_inner())
         })
         .await
         .map_err(|e| ToolError::ExecutionFailed(format!("pptx 写入线程崩溃: {e}")))?
         .map_err(ToolError::ExecutionFailed)?;
+
+        // 与 write_file 一致：先写 tmp 再 rename，替换目标是原子操作
+        let tmp_path = format!("{abs}.write_pptx.tmp");
+        // create_new：tmp 路径上已有文件（含指向别处的链接）时直接报错，
+        // 不会覆盖它、也不会跟随链接去截断工作目录外或受保护的文件
+        let mut tmp = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .await
+            .map_err(ToolError::Io)?;
+        let write_res = tmp.write_all(&bytes).await;
+        // 替换 / 清理之前确保句柄已关闭（Windows 上被占用的文件既不能被替换，也删不干净）
+        drop(tmp.into_std().await);
+        // tmp 没写完整就不留着：半截文件没有用途，还会挡住下一次写入
+        if let Err(e) = write_res {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(ToolError::Io(e));
+        }
+        tokio::fs::rename(&tmp_path, &abs).await.map_err(|e| {
+            // rename 失败时尽力清理 tmp 文件
+            let _ = std::fs::remove_file(&tmp_path);
+            ToolError::Io(e)
+        })?;
 
         Ok(format!("✅ 已生成 {path} ({count} 页)"))
     }
@@ -323,7 +351,11 @@ fn build_pptx<W: Write + Seek>(writer: W, slides: &[SlideSpec]) -> Result<(), St
     Ok(())
 }
 
-/// XML 文本转义
+/// XML 文本转义，并替换 XML 1.0 不允许的字符
+///
+/// 标题 / 要点里的控制字符（如 PDF 提取文本常见的换页符 `\u{0C}`、垂直制表符 `\u{0B}`）
+/// 和非字符 U+FFFE / U+FFFF 会让 slideN.xml 不再良构，PowerPoint 打开时提示修复并丢弃该页内容；
+/// 这类字符替换为 U+FFFD。
 fn xml_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -333,7 +365,14 @@ fn xml_escape(text: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            _ => out.push(ch),
+            // XML 1.0 的 Char 产生式：#x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]
+            '\t'
+            | '\n'
+            | '\r'
+            | '\u{20}'..='\u{D7FF}'
+            | '\u{E000}'..='\u{FFFD}'
+            | '\u{10000}'..='\u{10FFFF}' => out.push(ch),
+            _ => out.push('\u{FFFD}'),
         }
     }
     out
@@ -615,6 +654,8 @@ mod tests {
     fn test_write_pptx_roundtrip() {
         let dir = super::super::test_workspace_dir().expect("创建临时目录失败");
         let path_str = dir.path().join("deck.pptx").to_string_lossy().to_string();
+        // 目标位置先放一个旧文件：证明旧文件被整个换掉，而不是被追加或跳过
+        std::fs::write(dir.path().join("deck.pptx"), "OLD").unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
 
         rt.block_on(WritePptx.execute(serde_json::json!({
@@ -632,5 +673,144 @@ mod tests {
         assert!(content.contains("第一页"), "{content}");
         assert!(content.contains("甲"), "{content}");
         assert!(content.contains("第二页"), "{content}");
+        assert_ne!(
+            std::fs::read(dir.path().join("deck.pptx")).unwrap(),
+            b"OLD",
+            "原有文件应被新内容替换"
+        );
+        // 先写 tmp 再 rename：成功后不留临时文件（失败路径见 test_write_pptx_cleans_tmp_when_rename_fails）
+        assert!(
+            !dir.path().join("deck.pptx.write_pptx.tmp").exists(),
+            "临时文件未清理"
+        );
+    }
+
+    /// rename 失败（目标位置是已存在的目录）：返回错误、不残留 tmp、该目录原样保留
+    #[test]
+    fn test_write_pptx_cleans_tmp_when_rename_fails() {
+        let dir = super::super::test_workspace_dir().expect("创建临时目录失败");
+        std::fs::create_dir(dir.path().join("deck.pptx")).unwrap();
+        let path_str = dir.path().join("deck.pptx").to_string_lossy().to_string();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        rt.block_on(WritePptx.execute(serde_json::json!({
+            "path": &path_str,
+            "slides": [{"title": "标题"}]
+        })))
+        .expect_err("目标位置是目录时 rename 必须失败");
+        assert!(
+            dir.path().join("deck.pptx").is_dir(),
+            "已存在的目录不应被改动"
+        );
+        assert!(
+            !dir.path().join("deck.pptx.write_pptx.tmp").exists(),
+            "rename 失败后临时文件应被清理"
+        );
+    }
+
+    /// tmp 路径上已有文件：不覆盖也不跟随，直接报错，已有文件与目标文件都保持原样
+    #[test]
+    fn test_write_pptx_refuses_existing_tmp_file() {
+        let dir = super::super::test_workspace_dir().expect("创建临时目录失败");
+        std::fs::write(dir.path().join("deck.pptx"), "OLD").unwrap();
+        std::fs::write(dir.path().join("deck.pptx.write_pptx.tmp"), "KEEP").unwrap();
+        let path_str = dir.path().join("deck.pptx").to_string_lossy().to_string();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let err = rt
+            .block_on(WritePptx.execute(serde_json::json!({
+                "path": &path_str,
+                "slides": [{"title": "标题"}]
+            })))
+            .expect_err("tmp 路径已被占用时必须报错");
+        assert!(
+            matches!(err, ToolError::Io(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+            "应为 AlreadyExists，实际: {err:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("deck.pptx")).unwrap(),
+            "OLD",
+            "目标文件不应被改动"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("deck.pptx.write_pptx.tmp")).unwrap(),
+            "KEEP",
+            "tmp 路径上已有的文件不应被覆盖"
+        );
+    }
+
+    /// tmp 路径上是指向工作目录外的符号链接：写入不跟随链接，外部文件内容不变
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn test_write_pptx_tmp_symlink_not_followed() {
+        let dir = super::super::test_workspace_dir().expect("创建临时目录失败");
+        let outside = tempfile::tempdir().expect("创建临时目录失败");
+        let secret = outside.path().join("secret.txt");
+        std::fs::write(&secret, "KEEP_OUTSIDE").unwrap();
+        let tmp = dir.path().join("deck.pptx.write_pptx.tmp");
+
+        // 无权限创建符号链接时（如 Windows 未开启开发者模式）跳过本用例
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&secret, &tmp).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&secret, &tmp).is_ok();
+        if !linked {
+            eprintln!("跳过：当前环境无法创建符号链接");
+            return;
+        }
+
+        let path_str = dir.path().join("deck.pptx").to_string_lossy().to_string();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let err = rt
+            .block_on(WritePptx.execute(serde_json::json!({
+                "path": &path_str,
+                "slides": [{"title": "标题"}]
+            })))
+            .expect_err("tmp 路径被符号链接占用时必须报错");
+        assert!(
+            matches!(err, ToolError::Io(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+            "应为 AlreadyExists，实际: {err:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&secret).unwrap(),
+            "KEEP_OUTSIDE",
+            "不应经 tmp 符号链接改动工作目录外的文件"
+        );
+    }
+
+    /// 与 write_file 同一口径：受保护文件不可被 write_pptx 覆盖
+    #[test]
+    fn test_write_pptx_rejects_protected_file() {
+        let dir = super::super::test_workspace_dir().expect("创建临时目录失败");
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "KEEP=1").unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let err = rt
+            .block_on(WritePptx.execute(serde_json::json!({
+                "path": env.to_string_lossy(),
+                "slides": [{"title": "标题"}]
+            })))
+            .expect_err("必须拒绝写入受保护文件");
+        assert!(
+            err.to_string().contains("受保护文件"),
+            "错误信息应说明受保护，实际: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "KEEP=1",
+            "受保护文件内容不应被改动"
+        );
+    }
+
+    /// XML 1.0 不允许的控制字符 / 非字符不能原样进入 slide XML（否则生成的 PPTX 损坏）
+    #[test]
+    fn test_xml_escape_replaces_illegal_xml_chars() {
+        assert_eq!(
+            xml_escape("a\u{0C}b\u{0B}\u{0}c\u{FFFE}\u{FFFF}d\u{1F}"),
+            "a\u{FFFD}b\u{FFFD}\u{FFFD}c\u{FFFD}\u{FFFD}d\u{FFFD}"
+        );
+        // 合法字符原样保留：制表 / 换行 / 回车、中文、emoji
+        assert_eq!(xml_escape("a\tb\nc\rd 中文 🚀"), "a\tb\nc\rd 中文 🚀");
     }
 }
