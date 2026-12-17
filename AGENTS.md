@@ -12,7 +12,7 @@ DeepSeek API 驱动的终端 AI Agent，Context 折叠账本（可逆压缩）�
 |------|------|
 | `cargo build` | 编译 debug |
 | `cargo build --release` | 编译 release |
-| `cargo test` | 运行全部 664 个测试（662 单测 + 2 集成；另有 3 个 jev 测试需凭证默认忽略） |
+| `cargo test` | 运行全部 683 个测试（681 单测 + 2 集成；另有 3 个 jev 测试需凭证默认忽略） |
 
 ### 应用命令
 

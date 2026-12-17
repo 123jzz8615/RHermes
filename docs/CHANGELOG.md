@@ -15,6 +15,7 @@
 - **init 向导输入框的默认模型按 provider 区分**：在线查询模型列表失败时，`deepseek` / `newapi` / 自定义 provider 的输入框默认值由 Ollama 的 `llama3.2` 改为与配置默认值一致的 `deepseek-v4-flash`；在线查询成功后选「自定义输入」时，`ollama` / `lmstudio` 的默认值由云端模型名改为 `llama3.2`（已配置的模型仍优先）。`init.rs` 补首个单测。
 - **Office 写入工具补齐受保护文件检查，`write_pptx` 改为原子替换**：`write_pptx` / `write_docx` / `write_excel` 此前只校验工作目录边界，可把工作目录内的 `.env` / `config.toml` 覆盖成文档；现按 `write_file` 的受保护名单拒绝，`.env/.` 这类归一后才撞名的写法、经符号链接别名指向受保护文件的目标同样拦截（`read_docx` / `read_excel` / `read_pptx` 与写入工具共用这一校验）。`write_pptx` 改为先在内存生成、再写 tmp + rename 原子替换：生成失败不再毁掉原有文件，tmp 路径已被占用（含符号链接）时直接报错、不覆盖也不跟随，失败不留半截文件；标题 / 要点里的 XML 非法字符（换页符、垂直制表符等）替换为 U+FFFD，不再生成损坏的 PPTX。补强 docx 目录域、xlsx 公式两处测试断言。
 - **文档**：`CLAUDE.md` 与帮助文档中的 `rhermes code` / `rhermes code --resume` 改为实际的 `rhermes` / `rhermes --resume`（`code` 子命令已于 `6af467e` 主动移除，不带子命令直接进入 TUI）。
+- **部署**：以上修复已重新构建 release 并部署到 `e:\ai\new\`（SHA256 `B0DD7F13697AE70358E37CD4CB33A70CEF2BB38786D9A10392C3F89CF2FF1913`，旧文件备份在 `target/tmp/deploy-backup/`）。`cargo test` 实测 683 项通过（681 单测 + 2 集成，另 3 项需凭证默认忽略），Linux 上单测 680 项通过。
 
 ## v0.8.7 — 2026-12-12
 

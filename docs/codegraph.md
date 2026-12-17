@@ -1,6 +1,6 @@
 # RHermes Codegraph
 
-> 版本: v0.8.7 · 生成日期: 2026-12-13
+> 版本: v0.8.7 · 生成日期: 2026-12-17
 
 > 自动生成：`python3 docs/codegraph_gen.py`（或让 Agent 重新生成）—— **请勿手工编辑本文件**
 
@@ -9,9 +9,9 @@
 | 指标 | 值 |
 |------|-----|
 | 源文件 | 96 |
-| 总行数 | 56,081 |
+| 总行数 | 56,752 |
 | pub fn | 587 |
-| 单元测试 | 662 |
+| 单元测试 | 681 |
 | 核心 trait | Channel · EventSink · McpResourceSource · MemoryProvider · Plugin · SearchEngine · Tool · Transport · WeComStreamApi |
 
 > 「单元测试」= `src/` 内 `#[test]` / `#[tokio::test]` 属性的**静态计数**，
@@ -38,7 +38,7 @@ graph TD
     plugin["plugin<br/>4f/0k行"]
     provider["provider<br/>4f/1k行"]
     scheduler["scheduler<br/>1f/0k行"]
-    tools["tools<br/>18f/11k行"]
+    tools["tools<br/>18f/12k行"]
     tui["tui<br/>10f/9k行"]
 
     acp --> agent
@@ -92,7 +92,7 @@ graph TD
 
 | 模块 | 文件 | 行数 | pub fn | 测试 | traits | 依赖 |
 |------|-----:|-----:|-------:|-----:|--------|------|
-| `tools/` | 18 | 11,543 | 73 | 120 | Tool, SearchEngine | api, core, knowledge, mcp, tui |
+| `tools/` | 18 | 12,180 | 73 | 138 | Tool, SearchEngine | api, core, knowledge, mcp, tui |
 | `agent/` | 11 | 9,196 | 111 | 114 | EventSink, MemoryProvider | api, channel, core, knowledge, provider, tools |
 | `tui/` | 10 | 9,181 | 82 | 169 | — | agent, api, channel, core, knowledge, tools |
 | `core/` | 10 | 6,428 | 85 | 98 | — | tui |
@@ -104,7 +104,7 @@ graph TD
 | `api/` | 1 | 1,188 | 11 | 11 | — | core, provider |
 | `lib/` | 1 | 950 | 3 | 3 | — | channel, core, tui |
 | `gateway/` | 2 | 918 | 2 | 0 | — | channel, core |
-| `init/` | 1 | 883 | 1 | 0 | — | core |
+| `init/` | 1 | 917 | 1 | 1 | — | core |
 | `plugin/` | 4 | 777 | 16 | 11 | Plugin | tools |
 | `judge/` | 3 | 728 | 17 | 10 | — | core |
 | `debug/` | 1 | 360 | 8 | 6 | — | — |
@@ -146,7 +146,7 @@ graph TD
 | 文件 | 行数 | pub fn | 测试 |
 |------|-----:|-------:|-----:|
 | `tui/mod.rs` | 5,150 | 17 | 81 |
-| `tools/builtin.rs` | 4,530 | 25 | 40 |
+| `tools/builtin.rs` | 4,863 | 25 | 49 |
 | `core/config.rs` | 2,614 | 9 | 21 |
 | `agent/session.rs` | 2,410 | 16 | 23 |
 | `core/context.rs` | 2,258 | 29 | 51 |
@@ -159,4 +159,4 @@ graph TD
 | `agent/skill.rs` | 1,066 | 30 | 14 |
 | `tui/theme.rs` | 1,045 | 12 | 21 |
 | `lib.rs` | 950 | 3 | 3 |
-| `init.rs` | 883 | 1 | 0 |
+| `init.rs` | 917 | 1 | 1 |

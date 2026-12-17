@@ -1,11 +1,11 @@
 {
   "version": "0.8.7",
-  "generated": "2026-12-13",
+  "generated": "2026-12-17",
   "totals": {
     "files": 96,
-    "lines": 56081,
+    "lines": 56752,
     "pub_fns": 587,
-    "tests": 662,
+    "tests": 681,
     "traits": [
       "Channel",
       "EventSink",
@@ -108,9 +108,9 @@
     },
     "init": {
       "files": 1,
-      "lines": 883,
+      "lines": 917,
       "pub_fns": 1,
-      "tests": 0,
+      "tests": 1,
       "traits": [],
       "deps": [
         "core"
@@ -208,9 +208,9 @@
     },
     "tools": {
       "files": 18,
-      "lines": 11543,
+      "lines": 12180,
       "pub_fns": 73,
-      "tests": 120,
+      "tests": 138,
       "traits": [
         "Tool",
         "SearchEngine"
@@ -900,7 +900,7 @@
       "tests": 0
     },
     "init.rs": {
-      "lines": 883,
+      "lines": 917,
       "deps": [
         "core"
       ],
@@ -908,7 +908,7 @@
       "pub_fns": 1,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 0
+      "tests": 1
     },
     "judge/client.rs": {
       "lines": 231,
@@ -1338,7 +1338,7 @@
       "tests": 19
     },
     "tools/builtin.rs": {
-      "lines": 4530,
+      "lines": 4863,
       "deps": [
         "api",
         "core",
@@ -1378,7 +1378,7 @@
         "McpConnectReport"
       ],
       "pub_traits": [],
-      "tests": 40
+      "tests": 49
     },
     "tools/dispatcher.rs": {
       "lines": 457,
@@ -1432,7 +1432,7 @@
       "tests": 5
     },
     "tools/office/excel.rs": {
-      "lines": 507,
+      "lines": 520,
       "deps": [
         "tools"
       ],
@@ -1446,7 +1446,7 @@
       "tests": 6
     },
     "tools/office/mod.rs": {
-      "lines": 74,
+      "lines": 180,
       "deps": [
         "tools"
       ],
@@ -1458,10 +1458,10 @@
       "pub_fns": 0,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 0
+      "tests": 4
     },
     "tools/office/pptx.rs": {
-      "lines": 636,
+      "lines": 816,
       "deps": [
         "tools"
       ],
@@ -1472,10 +1472,10 @@
         "WritePptx"
       ],
       "pub_traits": [],
-      "tests": 5
+      "tests": 10
     },
     "tools/office/word.rs": {
-      "lines": 702,
+      "lines": 707,
       "deps": [
         "tools"
       ],
