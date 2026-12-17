@@ -128,8 +128,8 @@ cargo build --release
 
 ```bash
 # TUI 编码会话
-rhermes code
-rhermes code --resume
+rhermes
+rhermes --resume
 
 # Gateway 守护进程（后台运行）
 rhermes gateway start

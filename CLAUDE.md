@@ -19,8 +19,8 @@ cargo fmt                    # 格式化代码
 应用命令：
 ```bash
 rhermes init                 # 交互式初始化向导
-rhermes code                 # TUI 交互模式
-rhermes code --resume        # 恢复上次会话
+rhermes                      # TUI 交互模式（不带子命令直接进入）
+rhermes --resume             # 恢复上次会话
 rhermes gateway start        # 守护进程模式
 rhermes config init          # 生成配置模板
 rhermes config check         # 检查配置完整性
