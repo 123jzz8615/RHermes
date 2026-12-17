@@ -405,12 +405,50 @@ const PROTECTED_FILES: &[&str] = &[
 /// - 整个路径就是 protected → 匹配（如 `.env`）
 ///
 /// 不使用 `contains()` 避免误报（如 `config.toml.bak` 被错判为 `config.toml`）。
-fn is_protected_path(path: &str) -> bool {
+pub(crate) fn is_protected_path(path: &str) -> bool {
     let normalized = path.replace('\\', "/").to_lowercase();
     PROTECTED_FILES.iter().any(|p| {
         let p = p.to_lowercase();
         normalized == p || normalized.ends_with(&format!("/{p}"))
     })
+}
+
+/// [`is_protected_path`] 的 NTFS 数据流变体：`.env::$DATA` / `.env:backup` 的文件本体都是 `.env`
+///
+/// 只对最后一段处理：`name:stream` 去掉流后缀后按文件名再判一次。
+/// Unix 文件名允许含 `:`，`.env:backup` 这类文件同样视为受保护（它本就是 .env 的副本），
+/// 普通文件不受影响。
+fn is_protected_path_or_stream(path: &str) -> bool {
+    if is_protected_path(path) {
+        return true;
+    }
+    let normalized = path.replace('\\', "/");
+    // 没有目录部分时，整条路径就是文件名（如 `.env::$DATA`）
+    let (dir, name) = normalized
+        .rsplit_once('/')
+        .unwrap_or(("", normalized.as_str()));
+    name.split_once(':')
+        .map(|(base, _)| is_protected_path(&format!("{dir}/{base}")))
+        .unwrap_or(false)
+}
+
+/// 路径经链接（符号链接 / Windows junction / NTFS 数据流写法）解析后的**真实目标**是否不可读：
+/// 落在工作目录之外，或落在受保护名单上
+///
+/// `is_protected_path` 与 `resolve_within_roots` 都只看路径字符串；目录遍历遇到的
+/// 链接、以及工作目录内指向 `.env` 这类受保护文件的别名链接，要按真实目标再判一次。
+/// `canon_roots` 是 [`canonical_roots`]`(false)` 的结果，由调用方算好传入——
+/// `spawn_blocking` 线程读不到 task-local 的会话作用域，不能在这里现取。
+/// 目标不存在（悬空链接 / 尚不存在的路径）时无可读内容，返回 `false` 交给后续搜索处理。
+fn real_target_forbidden(path: &Path, canon_roots: &[PathBuf]) -> bool {
+    path.canonicalize()
+        .map(|real| {
+            // canonicalize 在 Windows 上带 `\\?\` 前缀，必须与同样 canonical 化的根目录比较
+            let inside = canon_roots.iter().any(|root| path_within(root, &real));
+            // 命名数据流（`.env:backup`）canonicalize 后仍带 `:stream` 后缀，要按文件本体判
+            !inside || is_protected_path_or_stream(&real.to_string_lossy())
+        })
+        .unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------------
@@ -822,6 +860,20 @@ impl Tool for SearchContent {
             .map_err(ToolError::ExecutionFailed)?
             .to_string_lossy()
             .to_string();
+        // 工作目录根的 canonical 形式，显式路径校验与目录遍历共用。
+        // 必须在 spawn_blocking 之外算好：阻塞线程读不到 task-local 的会话作用域，
+        // 进去再算会退化成启动期的全局默认工作区
+        let canon_roots = Arc::new(canonical_roots(false));
+        // 与 read_file / read_pdf 同一口径：受保护文件（配置/密钥）不可搜索。
+        // 不限定「必须是文件」：目录名撞上受保护名单时同样拒绝；真实目标也查一次，
+        // 因为工作目录内的符号链接可以换个名字指向 .env
+        if is_protected_path_or_stream(&resolved_search_path)
+            || real_target_forbidden(Path::new(&resolved_search_path), &canon_roots)
+        {
+            return Err(ToolError::ExecutionFailed(format!(
+                "⛔ 路径 '{resolved_search_path}' 是受保护文件，不可 Agent 读取"
+            )));
+        }
         let glob_filter = get_optional_string(&args, "glob");
         // 预编译 glob 正则（避免遍历时每个文件重复编译）
         let glob_re = match &glob_filter {
@@ -879,6 +931,14 @@ impl Tool for SearchContent {
                         break;
                     }
                     let file_path = entry.path().to_path_buf();
+                    // 与显式路径同一口径：hidden(false) 会把 .env 这类隐藏文件也遍历进来；
+                    // 链接条目按真实目标判断（可能指向工作目录之外，或换个名字指向受保护文件）
+                    if is_protected_path(&file_path.to_string_lossy())
+                        || (entry.file_type().is_some_and(|ft| ft.is_symlink())
+                            && real_target_forbidden(&file_path, &canon_roots))
+                    {
+                        continue;
+                    }
                     if let Some(ref gre) = glob_re {
                         let name = file_path.to_string_lossy();
                         if !glob_matches(gre, &name) {
@@ -4526,5 +4586,278 @@ mod tests {
             2,
             "上下文行不应挤占 max_results: {out}"
         );
+    }
+
+    /// 显式指定单个受保护文件（如 .env）：与 read_file / read_pdf 同一口径，直接拒绝
+    #[tokio::test]
+    async fn test_search_content_rejects_protected_file() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "needle_env_secret=1").unwrap();
+
+        let err = search_in(
+            dir.path(),
+            serde_json::json!({
+                "pattern": "needle",
+                "path": env.to_string_lossy(),
+            }),
+        )
+        .await
+        .expect_err("必须拒绝搜索受保护文件");
+        assert!(
+            err.to_string().contains("受保护文件"),
+            "错误信息应说明受保护，实际: {err}"
+        );
+    }
+
+    /// 目录遍历时跳过受保护文件（hidden(false) 会走进隐藏文件，必须显式过滤）
+    #[tokio::test]
+    async fn test_search_content_walk_skips_protected_files() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        std::fs::write(dir.path().join("note.txt"), "needle_inside").unwrap();
+        std::fs::write(dir.path().join(".env"), "needle_env_secret=1").unwrap();
+        std::fs::write(dir.path().join("config.toml"), "needle_toml = 1").unwrap();
+
+        let out = search_in(dir.path(), serde_json::json!({ "pattern": "needle" }))
+            .await
+            .expect("搜索应成功");
+        assert!(out.contains("needle_inside"), "普通文件应可搜到: {out}");
+        assert!(out.contains("找到 1 处匹配"), "受保护文件不应计入: {out}");
+        assert!(
+            !out.contains("needle_env_secret") && !out.contains("needle_toml"),
+            "受保护文件内容不应泄露: {out}"
+        );
+    }
+
+    /// 显式指定的路径是符号链接、真实目标为受保护文件（notes.txt -> .env）：同样拒绝
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn test_search_content_rejects_protected_file_via_symlink() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "needle_env_secret=1").unwrap();
+        let alias = dir.path().join("notes.txt");
+        // 无权限创建符号链接时（如 Windows 未开启开发者模式）跳过本用例
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&env, &alias).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&env, &alias).is_ok();
+        if !linked {
+            eprintln!("跳过：当前环境无法创建符号链接");
+            return;
+        }
+
+        let err = search_in(
+            dir.path(),
+            serde_json::json!({
+                "pattern": "needle",
+                "path": alias.to_string_lossy(),
+            }),
+        )
+        .await
+        .expect_err("必须拒绝经符号链接搜索受保护文件");
+        assert!(
+            err.to_string().contains("受保护文件"),
+            "错误信息应说明受保护，实际: {err}"
+        );
+    }
+
+    /// 目录遍历按符号链接的**真实目标**判断：不读工作目录外的目标（与 read_file 的边界一致），
+    /// 也不读换个名字指向受保护文件的别名链接
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn test_search_content_walk_skips_symlink_escaping_workspace() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let outside = tempfile::tempdir().expect("创建临时目录失败");
+        let target = outside.path().join("secret.txt");
+        std::fs::write(&target, "needle_outside").unwrap();
+        std::fs::write(dir.path().join("note.txt"), "needle_inside").unwrap();
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "needle_env_secret=1").unwrap();
+
+        // 无权限创建符号链接时（如 Windows 未开启开发者模式）跳过本用例
+        let link = dir.path().join("link.txt");
+        let alias = dir.path().join("alias.txt");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&target, &link).is_ok()
+            && std::os::unix::fs::symlink(&env, &alias).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&target, &link).is_ok()
+            && std::os::windows::fs::symlink_file(&env, &alias).is_ok();
+        if !linked {
+            eprintln!("跳过：当前环境无法创建符号链接");
+            return;
+        }
+
+        let out = search_in(dir.path(), serde_json::json!({ "pattern": "needle" }))
+            .await
+            .expect("搜索应成功");
+        assert!(out.contains("needle_inside"), "普通文件应可搜到: {out}");
+        assert!(out.contains("找到 1 处匹配"), "符号链接目标不应计入: {out}");
+        assert!(
+            !out.contains("needle_outside"),
+            "不应读到工作目录外的符号链接目标: {out}"
+        );
+        assert!(
+            !out.contains("needle_env_secret"),
+            "不应经别名链接读到受保护文件: {out}"
+        );
+    }
+
+    /// 目录遍历不进入指向工作目录外的「目录链接」：Linux 的目录符号链接，
+    /// 以及 Windows 的 junction（无需特权即可创建）。两层保障都要固定住：
+    /// 遍历器默认不跟随目录链接；链接条目本身也按真实目标被跳过
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn test_search_content_walk_skips_linked_directory_escaping_workspace() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let outside = tempfile::tempdir().expect("创建临时目录失败");
+        std::fs::write(outside.path().join("secret.txt"), "needle_outside").unwrap();
+        std::fs::write(dir.path().join("note.txt"), "needle_inside").unwrap();
+        let link = dir.path().join("linked_dir");
+
+        // 无权限创建目录链接时跳过本用例
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(outside.path(), &link).is_ok();
+        #[cfg(windows)]
+        let linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(outside.path())
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false);
+        if !linked {
+            eprintln!("跳过：当前环境无法创建目录链接");
+            return;
+        }
+
+        // 链接条目本身按真实目标判定：指向工作目录外的目录链接应被拒绝
+        let roots = vec![dir.path().canonicalize().unwrap()];
+        assert!(
+            real_target_forbidden(&link, &roots),
+            "指向工作目录外的目录链接应按真实目标拒绝"
+        );
+
+        let out = search_in(dir.path(), serde_json::json!({ "pattern": "needle" }))
+            .await
+            .expect("搜索应成功");
+        assert!(out.contains("needle_inside"), "普通文件应可搜到: {out}");
+        assert!(
+            out.contains("找到 1 处匹配"),
+            "工作目录外的链接目录不应被搜索: {out}"
+        );
+        assert!(
+            !out.contains("needle_outside"),
+            "不应进入指向工作目录外的目录链接: {out}"
+        );
+    }
+
+    /// NTFS 数据流写法（默认流 `.env::$DATA`、命名流 `.env:backup`）字面上都不命中受保护名单：
+    /// 按文件本体判断，与直接搜索 `.env` 同样被拒绝
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn test_search_content_rejects_protected_file_via_data_stream() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        std::fs::write(dir.path().join(".env"), "needle_env_secret").unwrap();
+        // 命名数据流：默认流之外另写一份内容（临时目录不在 NTFS 上时建不出命名流，跳过）
+        if std::fs::write(dir.path().join(".env:backup"), "needle_stream_secret").is_err() {
+            eprintln!("跳过：临时目录所在文件系统不支持命名数据流");
+            return;
+        }
+
+        for (stream, pattern) in [
+            (".env::$DATA", "needle_env_secret"),
+            (".env:backup", "needle_stream_secret"),
+        ] {
+            let err = search_in(
+                dir.path(),
+                serde_json::json!({
+                    "pattern": pattern,
+                    "path": dir.path().join(stream).to_string_lossy().to_string()
+                }),
+            )
+            .await
+            .expect_err(&format!("必须拒绝搜索受保护文件的数据流 {stream}"));
+            assert!(
+                err.to_string().contains("受保护文件"),
+                "{stream} 错误信息应说明受保护，实际: {err}"
+            );
+        }
+    }
+
+    /// 真实目标仍在工作目录内的符号链接照常搜索：边界校验不能误伤，
+    /// 且判断用的会话工作区要在遍历线程里生效（spawn_blocking 读不到 task-local 作用域）
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn test_search_content_walk_follows_symlink_inside_workspace() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        std::fs::write(dir.path().join("note.txt"), "needle_inside").unwrap();
+        let alias = dir.path().join("alias.txt");
+
+        // 无权限创建符号链接时（如 Windows 未开启开发者模式）跳过本用例
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(dir.path().join("note.txt"), &alias).is_ok();
+        #[cfg(windows)]
+        let linked =
+            std::os::windows::fs::symlink_file(dir.path().join("note.txt"), &alias).is_ok();
+        if !linked {
+            eprintln!("跳过：当前环境无法创建符号链接");
+            return;
+        }
+
+        let out = search_in(dir.path(), serde_json::json!({ "pattern": "needle" }))
+            .await
+            .expect("搜索应成功");
+        assert!(out.contains("note.txt"), "原文件应可搜到: {out}");
+        assert!(
+            out.contains("alias.txt"),
+            "工作目录内的符号链接应可搜到: {out}"
+        );
+        assert!(out.contains("找到 2 处匹配"), "原文件与链接各算一处: {out}");
+    }
+
+    /// 真实目标判定用的是**传入的会话工作区根**，而不是进程级全局工作区：
+    /// 目标落在给定的根内才放行；受保护名单的判定与根无关
+    #[test]
+    fn test_real_target_forbidden_uses_given_roots() {
+        let root_a = tempfile::tempdir().expect("创建临时目录失败");
+        let root_b = tempfile::tempdir().expect("创建临时目录失败");
+        let inside = root_a.path().join("note.txt");
+        std::fs::write(&inside, "x").unwrap();
+        let env = root_a.path().join(".env");
+        std::fs::write(&env, "x").unwrap();
+        let outside = root_b.path().join("note.txt");
+        std::fs::write(&outside, "x").unwrap();
+
+        let roots_a = vec![root_a.path().canonicalize().unwrap()];
+        assert!(
+            !real_target_forbidden(&inside, &roots_a),
+            "根内普通文件应放行"
+        );
+        assert!(real_target_forbidden(&outside, &roots_a), "根外目标应拒绝");
+        assert!(
+            real_target_forbidden(&env, &roots_a),
+            "根内的受保护文件应拒绝（与根无关）"
+        );
+        assert!(
+            !real_target_forbidden(&root_a.path().join("missing.txt"), &roots_a),
+            "不存在的目标无可读内容，不判为禁止"
+        );
+        assert!(
+            real_target_forbidden(&inside, &[]),
+            "根列表为空时一律拒绝（fail-closed）"
+        );
+    }
+
+    /// NTFS 数据流写法按文件本体判受保护：`.env::$DATA` / `.env:backup` 的本体都是 `.env`
+    #[test]
+    fn test_is_protected_path_or_stream() {
+        for p in [".env::$DATA", "/ws/.env:backup", "C:\\ws\\config.json:old"] {
+            assert!(is_protected_path_or_stream(p), "{p} 应按文件本体判为受保护");
+        }
+        for p in ["/ws/notes.txt", "/ws/notes.txt:v2", "C:"] {
+            assert!(!is_protected_path_or_stream(p), "{p} 不应被误判为受保护");
+        }
     }
 }
