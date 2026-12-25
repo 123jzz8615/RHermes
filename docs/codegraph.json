@@ -1,11 +1,11 @@
 {
   "version": "0.8.7",
-  "generated": "2026-12-25",
+  "generated": "2026-12-26",
   "totals": {
     "files": 96,
-    "lines": 57317,
+    "lines": 57881,
     "pub_fns": 587,
-    "tests": 694,
+    "tests": 708,
     "traits": [
       "Channel",
       "EventSink",
@@ -208,9 +208,9 @@
     },
     "tools": {
       "files": 18,
-      "lines": 12745,
+      "lines": 13309,
       "pub_fns": 73,
-      "tests": 151,
+      "tests": 165,
       "traits": [
         "Tool",
         "SearchEngine"
@@ -1338,7 +1338,7 @@
       "tests": 19
     },
     "tools/builtin.rs": {
-      "lines": 5461,
+      "lines": 5550,
       "deps": [
         "api",
         "core",
@@ -1378,7 +1378,7 @@
         "McpConnectReport"
       ],
       "pub_traits": [],
-      "tests": 62
+      "tests": 64
     },
     "tools/dispatcher.rs": {
       "lines": 457,
@@ -1395,7 +1395,7 @@
       "tests": 7
     },
     "tools/liteparse.rs": {
-      "lines": 711,
+      "lines": 837,
       "deps": [
         "core",
         "tools"
@@ -1408,7 +1408,7 @@
         "CheckDocumentComplexity"
       ],
       "pub_traits": [],
-      "tests": 10
+      "tests": 12
     },
     "tools/mod.rs": {
       "lines": 285,
@@ -1432,7 +1432,7 @@
       "tests": 5
     },
     "tools/office/excel.rs": {
-      "lines": 520,
+      "lines": 703,
       "deps": [
         "tools"
       ],
@@ -1443,7 +1443,7 @@
         "WriteExcel"
       ],
       "pub_traits": [],
-      "tests": 6
+      "tests": 11
     },
     "tools/office/mod.rs": {
       "lines": 170,
@@ -1461,7 +1461,7 @@
       "tests": 4
     },
     "tools/office/pptx.rs": {
-      "lines": 816,
+      "lines": 801,
       "deps": [
         "tools"
       ],
@@ -1475,7 +1475,7 @@
       "tests": 10
     },
     "tools/office/word.rs": {
-      "lines": 707,
+      "lines": 888,
       "deps": [
         "tools"
       ],
@@ -1486,7 +1486,7 @@
         "WriteDocx"
       ],
       "pub_traits": [],
-      "tests": 9
+      "tests": 14
     },
     "tools/registry.rs": {
       "lines": 503,

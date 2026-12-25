@@ -1,6 +1,6 @@
 # RHermes Codegraph
 
-> 版本: v0.8.7 · 生成日期: 2026-12-25
+> 版本: v0.8.7 · 生成日期: 2026-12-26
 
 > 自动生成：`python3 docs/codegraph_gen.py`（或让 Agent 重新生成）—— **请勿手工编辑本文件**
 
@@ -9,9 +9,9 @@
 | 指标 | 值 |
 |------|-----|
 | 源文件 | 96 |
-| 总行数 | 57,317 |
+| 总行数 | 57,881 |
 | pub fn | 587 |
-| 单元测试 | 694 |
+| 单元测试 | 708 |
 | 核心 trait | Channel · EventSink · McpResourceSource · MemoryProvider · Plugin · SearchEngine · Tool · Transport · WeComStreamApi |
 
 > 「单元测试」= `src/` 内 `#[test]` / `#[tokio::test]` 属性的**静态计数**，
@@ -38,7 +38,7 @@ graph TD
     plugin["plugin<br/>4f/0k行"]
     provider["provider<br/>4f/1k行"]
     scheduler["scheduler<br/>1f/0k行"]
-    tools["tools<br/>18f/12k行"]
+    tools["tools<br/>18f/13k行"]
     tui["tui<br/>10f/9k行"]
 
     acp --> agent
@@ -92,7 +92,7 @@ graph TD
 
 | 模块 | 文件 | 行数 | pub fn | 测试 | traits | 依赖 |
 |------|-----:|-----:|-------:|-----:|--------|------|
-| `tools/` | 18 | 12,745 | 73 | 151 | Tool, SearchEngine | api, core, knowledge, mcp, tui |
+| `tools/` | 18 | 13,309 | 73 | 165 | Tool, SearchEngine | api, core, knowledge, mcp, tui |
 | `agent/` | 11 | 9,196 | 111 | 114 | EventSink, MemoryProvider | api, channel, core, knowledge, provider, tools |
 | `tui/` | 10 | 9,181 | 82 | 169 | — | agent, api, channel, core, knowledge, tools |
 | `core/` | 10 | 6,428 | 85 | 98 | — | tui |
@@ -145,7 +145,7 @@ graph TD
 
 | 文件 | 行数 | pub fn | 测试 |
 |------|-----:|-------:|-----:|
-| `tools/builtin.rs` | 5,461 | 25 | 62 |
+| `tools/builtin.rs` | 5,550 | 25 | 64 |
 | `tui/mod.rs` | 5,150 | 17 | 81 |
 | `core/config.rs` | 2,614 | 9 | 21 |
 | `agent/session.rs` | 2,410 | 16 | 23 |

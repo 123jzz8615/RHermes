@@ -1,6 +1,6 @@
 # RHermes 架构总览
 
-> 多 Provider 终端 AI Agent · Rust 2024 edition · **96 个 `.rs` 文件 / 57,317 行** ·
+> 多 Provider 终端 AI Agent · Rust 2024 edition · **96 个 `.rs` 文件 / 57,881 行** ·
 > **38 个内置工具** + MCP 动态 + Wasm 插件 · 自进化技能系统 · Jev 判断层 · 知识库学习
 >
 > 本文对应当前代码：**v0.8.7**（`Cargo.toml`，工作区当前版本）。文中数字为 `wc -l` 口径（含空行），权威计数见 `codegraph.md`。
@@ -51,7 +51,7 @@
 
 | 模块 | 文件 | 行数 | 职责 | 专项文档 |
 |------|:---:|-----:|------|---------|
-| `tools/` | 18 | 12,745 | 工具注册/调度/内置实现/搜索/Office | 本文 §六 |
+| `tools/` | 18 | 13,309 | 工具注册/调度/内置实现/搜索/Office | 本文 §六 |
 | `agent/` | 11 | 9,196 | 智能体核心 | `guardrails.md` |
 | `channel/` | 11 | 4,742 | 五渠道接入 | `modules/channel.md` · `wechat-setup.md` |
 | `tui/` | 10 | 9,181 | 终端界面（ratatui 0.30 + 渲染缓存） | 本文 §三 |
@@ -66,7 +66,7 @@
 | `plugin/` | 4 | 777 | 统一插件系统（Extism/SKILL.md） | `modules/plugin.md` · 本文 §七 |
 | `judge/` | 3 | 728 | Jev 判断层 | `modules/judge.md` · 本文 §四.7 |
 | `scheduler/` | 1 | 237 | cron 定时任务 | `modules/scheduler.md` · 本文 §三 |
-| **合计** | **96** | **57,317** | | |
+| **合计** | **96** | **57,881** | | |
 
 > 📂 **模块级文档**见 `docs/modules/`：`scheduler.md` · `plugin.md` · `mcp.md` · `provider.md` · `judge.md` · `gateway.md` · `channel.md`。
 
@@ -428,7 +428,7 @@ SSE 流式解析 → EventSink（TUI / Channel）
 | CLI | clap（derive） |
 | 配置 | TOML + serde + dotenvy |
 | 日志 | tracing + tracing-subscriber |
-| 测试 | **694 单元 + 2 集成 = 696**（另 3 个 jev 集成默认 `#[ignore]`） |
+| 测试 | **704 单元 + 2 集成 = 706**（另 3 个 jev 集成默认 `#[ignore]`） |
 
 ---
 
