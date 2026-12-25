@@ -9,8 +9,8 @@ use async_trait::async_trait;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use serde_json::Value;
-use tokio::io::AsyncWriteExt;
 
+use crate::tools::builtin::{atomic_write_with_tmp, reject_directory_target};
 use crate::tools::office::{check_workspace, ensure_parent_dir};
 use crate::tools::{ParamDef, ParamType, Tool, ToolError};
 
@@ -226,6 +226,7 @@ impl Tool for WritePptx {
         }
 
         let abs = check_workspace(&path).map_err(ToolError::ExecutionFailed)?;
+        reject_directory_target(&path, &abs).map_err(ToolError::ExecutionFailed)?;
         ensure_parent_dir(&abs).await?;
 
         let count = specs.len();
@@ -241,28 +242,7 @@ impl Tool for WritePptx {
         .map_err(ToolError::ExecutionFailed)?;
 
         // 与 write_file 一致：先写 tmp 再 rename，替换目标是原子操作
-        let tmp_path = format!("{abs}.write_pptx.tmp");
-        // create_new：tmp 路径上已有文件（含指向别处的链接）时直接报错，
-        // 不会覆盖它、也不会跟随链接去截断工作目录外或受保护的文件
-        let mut tmp = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)
-            .await
-            .map_err(ToolError::Io)?;
-        let write_res = tmp.write_all(&bytes).await;
-        // 替换 / 清理之前确保句柄已关闭（Windows 上被占用的文件既不能被替换，也删不干净）
-        drop(tmp.into_std().await);
-        // tmp 没写完整就不留着：半截文件没有用途，还会挡住下一次写入
-        if let Err(e) = write_res {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(ToolError::Io(e));
-        }
-        tokio::fs::rename(&tmp_path, &abs).await.map_err(|e| {
-            // rename 失败时尽力清理 tmp 文件
-            let _ = std::fs::remove_file(&tmp_path);
-            ToolError::Io(e)
-        })?;
+        atomic_write_with_tmp(&abs, ".write_pptx.tmp", &bytes).await?;
 
         Ok(format!("✅ 已生成 {path} ({count} 页)"))
     }
@@ -678,33 +658,38 @@ mod tests {
             b"OLD",
             "原有文件应被新内容替换"
         );
-        // 先写 tmp 再 rename：成功后不留临时文件（失败路径见 test_write_pptx_cleans_tmp_when_rename_fails）
+        // 先写 tmp 再 rename：成功后不留临时文件（失败路径见 test_write_pptx_rejects_directory_target）
         assert!(
             !dir.path().join("deck.pptx.write_pptx.tmp").exists(),
             "临时文件未清理"
         );
     }
 
-    /// rename 失败（目标位置是已存在的目录）：返回错误、不残留 tmp、该目录原样保留
+    /// 目标是已存在的目录：在写 tmp 之前拒绝（目录原样保留、不残留 tmp）
     #[test]
-    fn test_write_pptx_cleans_tmp_when_rename_fails() {
+    fn test_write_pptx_rejects_directory_target() {
         let dir = super::super::test_workspace_dir().expect("创建临时目录失败");
         std::fs::create_dir(dir.path().join("deck.pptx")).unwrap();
         let path_str = dir.path().join("deck.pptx").to_string_lossy().to_string();
         let rt = tokio::runtime::Runtime::new().unwrap();
 
-        rt.block_on(WritePptx.execute(serde_json::json!({
-            "path": &path_str,
-            "slides": [{"title": "标题"}]
-        })))
-        .expect_err("目标位置是目录时 rename 必须失败");
+        let err = rt
+            .block_on(WritePptx.execute(serde_json::json!({
+                "path": &path_str,
+                "slides": [{"title": "标题"}]
+            })))
+            .expect_err("目标位置是目录时必须拒绝");
+        assert!(
+            err.to_string().contains("目录"),
+            "错误信息应说明目标是目录，实际: {err}"
+        );
         assert!(
             dir.path().join("deck.pptx").is_dir(),
             "已存在的目录不应被改动"
         );
         assert!(
             !dir.path().join("deck.pptx.write_pptx.tmp").exists(),
-            "rename 失败后临时文件应被清理"
+            "被拒绝时不应留下 tmp 文件"
         );
     }
 

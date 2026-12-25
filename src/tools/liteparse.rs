@@ -305,7 +305,10 @@ fn screenshot_file_name(source: &Path, page_num: u32) -> String {
 }
 
 /// 保存单页 PNG（空数据视为失败，避免留下 0 字节文件）
-fn save_screenshot_png(
+///
+/// 与 write_file / Office 写入同一口径：拒绝受保护文件与目录目标，经 tmp + rename 原子替换——
+/// 目标位置被预置为硬链接或符号链接时只替换目录项，不改链接指向的文件
+async fn save_screenshot_png(
     dir: &Path,
     source: &Path,
     page_num: u32,
@@ -317,8 +320,12 @@ fn save_screenshot_png(
         )));
     }
     let path = dir.join(screenshot_file_name(source, page_num));
-    std::fs::write(&path, bytes)
-        .map_err(|e| ToolError::ExecutionFailed(format!("保存截图失败 {}: {e}", path.display())))?;
+    let path_str = path.to_string_lossy().to_string();
+    crate::tools::builtin::check_protected_write_target(&path_str, &path_str)
+        .map_err(ToolError::ExecutionFailed)?;
+    crate::tools::builtin::reject_directory_target(&path_str, &path_str)
+        .map_err(ToolError::ExecutionFailed)?;
+    crate::tools::builtin::atomic_write_with_tmp(&path_str, ".screenshot.tmp", bytes).await?;
     Ok(path)
 }
 
@@ -391,7 +398,8 @@ impl Tool for ScreenshotDocument {
                 let mut lines = Vec::new();
                 for shot in &screenshots {
                     let path =
-                        save_screenshot_png(&out_dir, source, shot.page_num, &shot.image_bytes)?;
+                        save_screenshot_png(&out_dir, source, shot.page_num, &shot.image_bytes)
+                            .await?;
                     lines.push(format!(
                         "  第{}页: {} ({}x{}, {} 字节)",
                         shot.page_num,
@@ -632,12 +640,13 @@ mod tests {
     }
 
     /// 4.2：PNG 字节真正落盘且非空；空数据明确报错
-    #[test]
-    fn test_save_screenshot_png_writes_file() {
+    #[tokio::test]
+    async fn test_save_screenshot_png_writes_file() {
         let dir = tempfile::tempdir().expect("创建临时目录失败");
         let png = [0x89u8, b'P', b'N', b'G'];
-        let out =
-            save_screenshot_png(dir.path(), Path::new("report.pdf"), 2, &png).expect("保存应成功");
+        let out = save_screenshot_png(dir.path(), Path::new("report.pdf"), 2, &png)
+            .await
+            .expect("保存应成功");
         assert_eq!(
             out.file_name().and_then(|n| n.to_str()),
             Some("report_p2.png")
@@ -646,6 +655,7 @@ mod tests {
         assert_eq!(on_disk, png, "落盘内容应与截图字节一致");
 
         let err = save_screenshot_png(dir.path(), Path::new("report.pdf"), 3, &[])
+            .await
             .expect_err("空数据应报错");
         assert!(err.to_string().contains("截图数据为空"), "{err}");
     }
@@ -706,6 +716,122 @@ mod tests {
         assert!(
             out.contains(&saved.display().to_string()),
             "返回文本应列出完整路径: {out}"
+        );
+    }
+
+    /// 截图目标位置被预置为指向 `.env` 的硬链接：tmp + rename 只替换目录项，`.env` 内容不变
+    #[tokio::test]
+    async fn test_screenshot_document_hardlink_target_does_not_overwrite_protected_file() {
+        init_liteparse(&crate::core::LiteParseSettings::default());
+        let ws = tempfile::tempdir().expect("创建临时目录失败");
+        let src = ws.path().join("report.png");
+        std::fs::write(&src, PNG_1X1).expect("写测试文件失败");
+        let env = ws.path().join(".env");
+        std::fs::write(&env, "KEEP=1").unwrap();
+        let target = ws.path().join("report_p1.png");
+        if std::fs::hard_link(&env, &target).is_err() {
+            eprintln!("跳过：当前环境无法创建硬链接");
+            return;
+        }
+        let scope = Arc::new(crate::core::SessionScope {
+            workspace: ws
+                .path()
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/"),
+            context: Arc::new(std::sync::Mutex::new(crate::core::Context::new("test"))),
+        });
+
+        crate::core::with_session_scope(scope, async move {
+            ScreenshotDocument
+                .execute(serde_json::json!({
+                    "file_path": src.to_string_lossy(),
+                    "output_dir": ".",
+                    "pages": "1",
+                }))
+                .await
+        })
+        .await
+        .expect("截图应成功");
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "KEEP=1",
+            "受保护文件不应被经硬链接目标的写入改动"
+        );
+        assert!(
+            std::fs::read(&target)
+                .unwrap()
+                .starts_with(&[0x89, b'P', b'N', b'G']),
+            "目标应被替换为新生成的 PNG"
+        );
+    }
+
+    /// 截图目标位置被预置为符号链接：指向 `.env` 直接拒绝；悬空指向工作目录外只替换链接本身
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_screenshot_document_symlink_target_not_followed() {
+        init_liteparse(&crate::core::LiteParseSettings::default());
+        let ws = tempfile::tempdir().expect("创建临时目录失败");
+        let src = ws.path().join("report.png");
+        std::fs::write(&src, PNG_1X1).expect("写测试文件失败");
+        let env = ws.path().join(".env");
+        std::fs::write(&env, "KEEP=1").unwrap();
+        let link = ws.path().join("report_p1.png");
+        if std::os::unix::fs::symlink(&env, &link).is_err() {
+            eprintln!("跳过：当前环境无法创建符号链接");
+            return;
+        }
+        let scope = Arc::new(crate::core::SessionScope {
+            workspace: ws
+                .path()
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/"),
+            context: Arc::new(std::sync::Mutex::new(crate::core::Context::new("test"))),
+        });
+
+        let err = crate::core::with_session_scope(scope.clone(), async {
+            ScreenshotDocument
+                .execute(serde_json::json!({
+                    "file_path": src.to_string_lossy(),
+                    "output_dir": ".",
+                    "pages": "1",
+                }))
+                .await
+        })
+        .await
+        .expect_err("目标经符号链接指向受保护文件时必须拒绝");
+        assert!(
+            err.to_string().contains("受保护文件"),
+            "错误信息应说明受保护，实际: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "KEEP=1",
+            "受保护文件内容不应被改动"
+        );
+
+        // 换成悬空符号链接指向工作目录外：写入只替换链接本身，不在外部建出文件
+        std::fs::remove_file(&link).unwrap();
+        let outside_dir = tempfile::tempdir().expect("创建临时目录失败");
+        let outside = outside_dir.path().join("pwn.png");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        crate::core::with_session_scope(scope, async move {
+            ScreenshotDocument
+                .execute(serde_json::json!({
+                    "file_path": src.to_string_lossy(),
+                    "output_dir": ".",
+                    "pages": "1",
+                }))
+                .await
+        })
+        .await
+        .expect("截图应成功");
+        assert!(!outside.exists(), "不应经悬空链接在工作目录外建出文件");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_file(),
+            "悬空链接应被替换成普通文件"
         );
     }
 }
