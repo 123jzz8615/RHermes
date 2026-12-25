@@ -597,12 +597,12 @@ rhermes config save             # 保存带注释配置
 | 维度 | 数量 |
 |------|------|
 | 顶层模块 | 14 个目录 + debug.rs / init.rs / lib.rs / main.rs |
-| 代码规模 | 96 个 `.rs` / 56,876 行（v0.8.7，`wc -l` 口径，见 `docs/codegraph.md`） |
+| 代码规模 | 96 个 `.rs` / 57,317 行（v0.8.7，`wc -l` 口径，见 `docs/codegraph.md`） |
 | 内置工具 | 38 个（另 `run_plugin` 条件注册、`wasm_*`、`mcp__*` 动态） |
 | 搜索引擎 | 5 种（Bing/DuckDuckGo/SearXNG/Serper/百度） |
 | 通信通道 | 5 种（TUI/微信/企微/Telegram/QQ）；QQ 官方 Bot 支持群聊 + C2C + 被动回复；Web 通道已随 v0.8.2 删除 |
 | MCP 传输 | 3 种（stdio/SSE/Direct） |
-| 测试 | 静态计数 684 个单测（`src/`）+ 2 集成；`cargo test` 实测 686（684+2），另 3 个 jev 集成测试默认 `#[ignore]` |
+| 测试 | 静态计数 694 个单测（`src/`）+ 2 集成；`cargo test` 实测 696（694+2），另 3 个 jev 集成测试默认 `#[ignore]` |
 | 危险命令黑名单 | 75 条（48 危险模式 + 27 链式绕过） |
 | 学习模式 | 3 种（explore/scaffold/locked） |
 | 代理模式 | 3 种（all/off/auto） |

@@ -1,11 +1,11 @@
 {
   "version": "0.8.7",
-  "generated": "2026-12-17",
+  "generated": "2026-12-25",
   "totals": {
     "files": 96,
-    "lines": 56876,
+    "lines": 57317,
     "pub_fns": 587,
-    "tests": 684,
+    "tests": 694,
     "traits": [
       "Channel",
       "EventSink",
@@ -208,9 +208,9 @@
     },
     "tools": {
       "files": 18,
-      "lines": 12304,
+      "lines": 12745,
       "pub_fns": 73,
-      "tests": 141,
+      "tests": 151,
       "traits": [
         "Tool",
         "SearchEngine"
@@ -1338,7 +1338,7 @@
       "tests": 19
     },
     "tools/builtin.rs": {
-      "lines": 4997,
+      "lines": 5461,
       "deps": [
         "api",
         "core",
@@ -1378,7 +1378,7 @@
         "McpConnectReport"
       ],
       "pub_traits": [],
-      "tests": 52
+      "tests": 62
     },
     "tools/dispatcher.rs": {
       "lines": 457,
@@ -1395,7 +1395,7 @@
       "tests": 7
     },
     "tools/liteparse.rs": {
-      "lines": 734,
+      "lines": 711,
       "deps": [
         "core",
         "tools"
