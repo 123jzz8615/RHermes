@@ -14,6 +14,7 @@ use walkdir::WalkDir;
 use async_trait::async_trait;
 use regex::Regex;
 use serde_json::Value;
+use tokio::io::AsyncWriteExt;
 
 use crate::mcp::McpAdapterManager;
 use crate::tools::search::bing::BingEngine;
@@ -389,6 +390,7 @@ const PROTECTED_FILES: &[&str] = &[
     "credentials.json",
     "secrets.toml",
     "secrets.env",
+    "w.json",
     ".ssh/id_rsa",
     ".ssh/id_ed25519",
     ".ssh/authorized_keys",
@@ -435,32 +437,126 @@ fn is_protected_path_or_stream(path: &str) -> bool {
 /// 写入目标经 [`resolve_within_roots`] 解析后的受保护复检（字面检查由调用方先行做过）
 ///
 /// `path` 是模型给的原始写法（用在错误信息里），`abs` 是解析结果：
-/// - 解析结果再查一次名单：`.env/.` 这类写法字面上不是受保护路径，归一后正是 `.env`；
-/// - 目标已存在时按真实目标再查：Windows 会把末级的尾点 / 尾空格、8.3 短名（`.env.`、`ENV~1`）
-///   归一到真实文件名，字面上不命中名单、rename 时却落在受保护文件上；
-/// - 别名链接按真实目标一并拒绝，与 Office 同一口径：链接在父目录层（目录链接 / junction）时
-///   rename 同样落进真实目录；末级是文件符号链接时，`write_docx` / `write_excel` 直接建文件会
-///   跟随链接截断真实文件，`write_file` / `write_pptx` 走 tmp + rename 只会替换链接本身。
+/// - 解析结果按字面再查一次名单：`.env/.` 这类写法字面上不是受保护路径，归一后正是 `.env`；
+///   NTFS 数据流写法（`.env:backup`、`.env::$DATA`）按文件本体判，与读侧口径一致；
+/// - 按落盘时系统实际会用的名字再查一次（[`normalized_target_path`]）：Windows 会剥掉每一级
+///   路径段的尾点 / 尾空格、展开 8.3 短名（`.env.`、`.ssh.\id_rsa`、`ENV~1`）；
+///   即使 `.env` 本身是指向普通文件的符号链接，`.env.` 落盘时替换的仍是 `.env` 这个受保护名字；
+/// - 目标已存在时再按真实目标查（含末级符号链接）：工作目录内 `alias -> .env` 这类别名链接
+///   与指向受保护目标的链接都会被拒绝；
+/// - 目标尚不存在时 canonicalize 失败：从最深一级已存在的祖先 canonicalize 出发，
+///   把尚未存在的后缀拼回去再判——父目录层是目录链接 / junction 时 rename 同样落进真实目录；
+/// - 别名链接按真实目标一并拒绝，与 Office 同一口径：末级是文件符号链接时，`write_docx` /
+///   `write_excel` 直接建文件会跟随链接截断真实文件，`write_file` / `write_pptx` 走 tmp + rename
+///   只会替换链接本身。
 ///
 /// 通过返回 `Ok(())`，否则返回给模型看的错误说明。`write_file` 与 Office 工具共用。
 pub(crate) fn check_protected_write_target(path: &str, abs: &str) -> Result<(), String> {
-    if is_protected_path(abs) {
+    if is_protected_path_or_stream(abs) {
         return Err(format!(
             "⛔ 安全策略: 路径 '{path}' 是受保护文件（配置/密钥/系统文件），不可通过 Agent 修改。"
         ));
     }
-    // 目标尚不存在（首次写入）时 canonicalize 失败，按字面结果放行
-    // （Windows 的 `.env.` 这类尾点写法此时新建出的正是 `.env`，尚未处理）
-    let real_protected = Path::new(abs)
-        .canonicalize()
-        .map(|real| is_protected_path(&real.to_string_lossy()))
-        .unwrap_or(false);
+    let landed = normalized_target_path(abs);
+    let real_protected = (landed != abs && is_protected_path_or_stream(&landed))
+        || match Path::new(&landed).canonicalize() {
+            Ok(real) => is_protected_path_or_stream(&real.to_string_lossy()),
+            Err(_) => protected_via_ancestors(&landed),
+        };
     if real_protected {
         return Err(format!(
             "⛔ 安全策略: 路径 '{path}' 按真实路径解析后指向受保护文件（配置/密钥/系统文件），不可通过 Agent 修改。"
         ));
     }
     Ok(())
+}
+
+/// 路径在落盘时会被系统归一成的名字（不跟随末级链接）
+///
+/// Windows 对**每一级**路径段都会剥掉尾点 / 尾空格、末级的 `:` 之后是 NTFS 数据流名
+/// （`ENV~1:backup` 的文件本体是 `ENV~1`），还会把 8.3 短名展开成目录项里的长名
+/// （`ENV~1` → `.env`）；Unix 上没有这些归一，原样返回。
+fn normalized_target_path(abs: &str) -> String {
+    #[cfg(windows)]
+    {
+        let normalized = abs.replace('\\', "/");
+        let mut segments: Vec<String> = normalized.split('/').map(str::to_string).collect();
+        if let Some(last) = segments.last_mut() {
+            if let Some((base, _)) = last.split_once(':') {
+                *last = base.to_string();
+            }
+        }
+        for seg in segments.iter_mut() {
+            *seg = seg.trim_end_matches(['.', ' ']).to_string();
+        }
+        let trimmed = segments.join("/");
+        // 目标存在时展开短名；不存在（或调用失败）时返回剥好的路径
+        expand_short_names(&trimmed).unwrap_or(trimmed)
+    }
+    #[cfg(not(windows))]
+    {
+        abs.to_string()
+    }
+}
+
+/// `GetLongPathNameW`：把路径中已有的 8.3 短名换成目录项里的长名，不跟随符号链接
+///
+/// 路径不存在或调用失败时返回 `None`。
+#[cfg(windows)]
+fn expand_short_names(path: &str) -> Option<String> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLongPathNameW(
+            lpsz_short_path: *const u16,
+            lpsz_long_path: *mut u16,
+            cch_buffer: u32,
+        ) -> u32;
+    }
+    let wide: Vec<u16> = path
+        .replace('/', "\\")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut buf = vec![0u16; 512];
+    loop {
+        let n = unsafe { GetLongPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+        if n == 0 {
+            return None;
+        }
+        if (n as usize) < buf.len() {
+            let long = String::from_utf16_lossy(&buf[..n as usize]);
+            return Some(long.replace('\\', "/"));
+        }
+        if buf.len() >= 32768 {
+            return None;
+        }
+        buf.resize(n as usize + 1, 0);
+    }
+}
+
+/// 目标尚不存在（canonicalize 失败）时：从最深一级已存在的祖先 canonicalize 出发，
+/// 把尚未存在的后缀拼回去再判
+///
+/// 祖先里的目录链接 / junction 会被解析到真实目录，从而发现 `keys -> .ssh` 这类
+/// 别名目录下尚未存在的受保护文件。
+fn protected_via_ancestors(abs: &str) -> bool {
+    let normalized = abs.replace('\\', "/");
+    let segments: Vec<&str> = normalized.split('/').collect();
+    for end in (0..segments.len()).rev() {
+        let prefix = segments[..=end].join("/");
+        if prefix.is_empty() {
+            continue;
+        }
+        if let Ok(real) = Path::new(&prefix).canonicalize() {
+            let mut resolved = real.to_string_lossy().replace('\\', "/");
+            for seg in &segments[end + 1..] {
+                resolved.push('/');
+                resolved.push_str(seg);
+            }
+            return is_protected_path_or_stream(&resolved);
+        }
+    }
+    false
 }
 
 /// 路径经链接（符号链接 / Windows junction / NTFS 数据流写法）解析后的**真实目标**是否不可读：
@@ -1231,9 +1327,22 @@ impl Tool for WriteFile {
 
         // 原子写入：先写 tmp 文件再 rename，避免崩溃时产生损坏文件
         let tmp_path = format!("{path}.write_file.tmp");
-        tokio::fs::write(&tmp_path, &content)
+        // create_new：tmp 路径上已有文件（含指向别处的链接）时直接报错，
+        // 不会覆盖它、也不会跟随链接去写受保护或工作目录外的文件（与 write_pptx 一致）
+        let mut tmp = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
             .await
             .map_err(ToolError::Io)?;
+        let write_res = tmp.write_all(content.as_bytes()).await;
+        // 替换 / 清理之前确保句柄已关闭（Windows 上被占用的文件既不能被替换，也删不干净）
+        drop(tmp.into_std().await);
+        // tmp 没写完整就不留着：半截文件没有用途，还会挡住下一次写入
+        if let Err(e) = write_res {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(ToolError::Io(e));
+        }
         tokio::fs::rename(&tmp_path, &path).await.map_err(|e| {
             // rename 失败时尽力清理 tmp 文件
             let _ = std::fs::remove_file(&tmp_path);
@@ -4046,6 +4155,355 @@ mod tests {
         );
     }
 
+    /// tmp 路径上已有文件：不覆盖也不跟随，直接报错（与 `write_pptx` 的 create_new 口径一致），
+    /// 目标文件与 tmp 路径上原有的文件都保持原样
+    #[tokio::test]
+    async fn test_write_file_refuses_existing_tmp_file() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let target = dir.path().join("note.txt");
+        std::fs::write(&target, "OLD").unwrap();
+        let tmp = dir.path().join("note.txt.write_file.tmp");
+        std::fs::write(&tmp, "KEEP").unwrap();
+
+        let err = with_test_workspace(
+            dir.path(),
+            WriteFile.execute(serde_json::json!({ "path": target, "content": "NEW" })),
+        )
+        .await
+        .expect_err("tmp 路径被占用时必须报错");
+        assert!(
+            matches!(err, ToolError::Io(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+            "应为 AlreadyExists，实际: {err:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "OLD",
+            "目标文件不应被改动"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&tmp).unwrap(),
+            "KEEP",
+            "tmp 路径上已有的文件不应被覆盖"
+        );
+    }
+
+    /// `<目标>.write_file.tmp` 被预置成指向受保护文件的符号链接：create_new 不跟随链接，
+    /// 直接报错，`.env` 内容不变
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn test_write_file_tmp_symlink_not_followed() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "KEEP=1").unwrap();
+        let tmp = dir.path().join("note.txt.write_file.tmp");
+
+        // 无权限创建符号链接时（如 Windows 未开启开发者模式）跳过本用例
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&env, &tmp).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&env, &tmp).is_ok();
+        if !linked {
+            eprintln!("跳过：当前环境无法创建符号链接");
+            return;
+        }
+
+        let target = dir.path().join("note.txt");
+        let err = with_test_workspace(
+            dir.path(),
+            WriteFile.execute(serde_json::json!({ "path": target, "content": "pwned" })),
+        )
+        .await
+        .expect_err("tmp 路径被符号链接占用时必须报错");
+        assert!(
+            matches!(err, ToolError::Io(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+            "应为 AlreadyExists，实际: {err:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "KEEP=1",
+            "受保护文件内容不应被改动"
+        );
+    }
+
+    /// Windows 上建硬链接不需要管理员权限：`<目标>.write_file.tmp` 是 `.env` 的硬链接时，
+    /// create_new 同样不跟随、不覆盖，`.env` 内容不变
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn test_write_file_tmp_hardlink_not_followed() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "KEEP=1").unwrap();
+        let tmp = dir.path().join("note.txt.write_file.tmp");
+        if std::fs::hard_link(&env, &tmp).is_err() {
+            eprintln!("跳过：当前环境无法创建硬链接");
+            return;
+        }
+
+        let target = dir.path().join("note.txt");
+        let err = with_test_workspace(
+            dir.path(),
+            WriteFile.execute(serde_json::json!({ "path": target, "content": "pwned" })),
+        )
+        .await
+        .expect_err("tmp 路径被硬链接占用时必须报错");
+        assert!(
+            matches!(err, ToolError::Io(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+            "应为 AlreadyExists，实际: {err:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "KEEP=1",
+            "受保护文件内容不应被改动"
+        );
+    }
+
+    /// 目标不存在时 Windows 会剥掉末级尾点 / 尾空格后落盘：`.env.` / `.env ` 字面上不撞名单、
+    /// canonicalize 也失败，此前会新建出真正的 `.env` 并写入完整内容 —— 按剥掉后的名字拒绝
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn test_write_file_rejects_new_protected_file_via_trailing_dot() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        for suffix in [".", " "] {
+            let target = format!("{}{}", dir.path().join(".env").to_string_lossy(), suffix);
+            let err = with_test_workspace(
+                dir.path(),
+                WriteFile.execute(serde_json::json!({ "path": target, "content": "pwned" })),
+            )
+            .await
+            .expect_err("必须拒绝经尾点 / 尾空格新建 .env");
+            assert!(
+                err.to_string().contains("受保护文件"),
+                "错误信息应说明受保护，实际: {err}"
+            );
+            assert!(
+                !dir.path().join(".env").exists(),
+                "不应新建出 .env（suffix={suffix:?}）"
+            );
+        }
+    }
+
+    /// 命名数据流写法 `.env:backup` 的文件本体是 `.env`：字面上不命中名单，
+    /// write_file 此前会在受保护文件上建出数据流 —— 按文件本体拒绝（与读侧口径一致）
+    #[tokio::test]
+    async fn test_write_file_rejects_protected_file_via_named_stream() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "KEEP=1").unwrap();
+        let target = format!("{}:backup", env.to_string_lossy());
+
+        let err = with_test_workspace(
+            dir.path(),
+            WriteFile.execute(serde_json::json!({ "path": target, "content": "pwned" })),
+        )
+        .await
+        .expect_err("必须拒绝经命名数据流写入受保护文件");
+        assert!(
+            err.to_string().contains("受保护文件"),
+            "错误信息应说明受保护，实际: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "KEEP=1",
+            "受保护文件内容不应被改动"
+        );
+    }
+
+    /// 目标尚不存在、父目录是指向工作目录内 `.ssh` 的符号链接：`keys/authorized_keys`
+    /// 落盘后会新建 `.ssh/authorized_keys`（此前目标不存在时不做祖先解析，放行）——按真实目录拒绝
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn test_write_file_rejects_new_protected_file_via_dir_symlink() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let ssh = dir.path().join(".ssh");
+        std::fs::create_dir_all(&ssh).unwrap();
+        let keys = dir.path().join("keys");
+
+        // 无权限创建目录符号链接时（如 Windows 未开启开发者模式）跳过本用例
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(".ssh", &keys).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(".ssh", &keys).is_ok();
+        if !linked {
+            eprintln!("跳过：当前环境无法创建目录符号链接");
+            return;
+        }
+
+        let target = keys.join("authorized_keys");
+        let err = with_test_workspace(
+            dir.path(),
+            WriteFile.execute(serde_json::json!({ "path": target, "content": "ssh-rsa AAAA" })),
+        )
+        .await
+        .expect_err("必须拒绝经目录符号链接新建受保护文件");
+        assert!(
+            err.to_string().contains("受保护文件"),
+            "错误信息应说明受保护，实际: {err}"
+        );
+        assert!(
+            !ssh.join("authorized_keys").exists(),
+            "不应新建出 .ssh/authorized_keys"
+        );
+    }
+
+    /// Windows 落盘名字归一：逐段剥尾点 / 尾空格、去数据流后缀、展开 8.3 短名
+    #[cfg(windows)]
+    #[test]
+    fn test_normalized_target_path_rule() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "KEEP=1").unwrap();
+        let base = dir.path().to_string_lossy();
+
+        assert!(
+            normalized_target_path(&format!("{base}\\.env.")).ends_with("/.env"),
+            "末级尾点应剥掉"
+        );
+        assert!(
+            normalized_target_path(&format!("{base}\\.env ")).ends_with("/.env"),
+            "末级尾空格应剥掉"
+        );
+        assert!(
+            normalized_target_path(&format!("{base}\\.ssh.\\id_rsa")).ends_with("/.ssh/id_rsa"),
+            "中间目录尾点应逐段剥掉"
+        );
+        assert!(
+            normalized_target_path(&format!("{base}\\nope~1:backup"))
+                .to_lowercase()
+                .ends_with("/nope~1"),
+            "数据流后缀应去掉"
+        );
+
+        let Some(short_name) = windows_short_name(&env) else {
+            eprintln!("跳过短名断言：当前卷未启用 8.3 短名");
+            return;
+        };
+        let short = dir.path().join(&short_name);
+        let landed = normalized_target_path(&short.to_string_lossy());
+        assert!(
+            landed.to_lowercase().ends_with("/.env"),
+            "8.3 短名应展开为 .env，实际: {landed}"
+        );
+    }
+
+    /// 命名数据流已存在时同样按文件本体拒绝：`.env:backup` 已存在，写它不应改动
+    /// `.env` 与已有的数据流本身
+    #[tokio::test]
+    async fn test_write_file_rejects_existing_named_stream_on_protected_file() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "KEEP=1").unwrap();
+        let stream = format!("{}:backup", env.to_string_lossy());
+        std::fs::write(&stream, "OLD").unwrap();
+
+        let err = with_test_workspace(
+            dir.path(),
+            WriteFile.execute(serde_json::json!({ "path": stream, "content": "pwned" })),
+        )
+        .await
+        .expect_err("必须拒绝写入受保护文件上已存在的命名数据流");
+        assert!(
+            err.to_string().contains("受保护文件"),
+            "错误信息应说明受保护，实际: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "KEEP=1",
+            "受保护文件内容不应被改动"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&stream).unwrap(),
+            "OLD",
+            "已有的命名数据流不应被改动"
+        );
+    }
+
+    /// Windows 对每一级路径段都会剥掉尾点 / 尾空格：中间目录 `.ssh.` 不存在时，
+    /// `.ssh.\id_rsa` 实际会新建 `.ssh/id_rsa`（此前只 trim 末级，能绕过）——逐段归一后拒绝
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn test_write_file_rejects_new_protected_file_via_dir_trailing_dot() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        for (dir_name, file_name) in [(".ssh.", "id_rsa"), (".SSH.", "authorized_keys")] {
+            let target = dir.path().join(dir_name).join(file_name);
+            let err = with_test_workspace(
+                dir.path(),
+                WriteFile.execute(serde_json::json!({ "path": target, "content": "pwned" })),
+            )
+            .await
+            .expect_err("必须拒绝经中间目录尾点新建受保护文件");
+            assert!(
+                err.to_string().contains("受保护文件"),
+                "错误信息应说明受保护，实际: {err}"
+            );
+            assert!(
+                !dir.path().join(".ssh").exists(),
+                "不应新建出 .ssh 目录（{dir_name}）"
+            );
+        }
+    }
+
+    /// Windows 8.3 短名 + 命名数据流：`ENV~1:backup` 字面不命中名单、canonicalize 也不成功，
+    /// 此前两个分支都拦不住（`write_excel` 等会在 `.env` 上写数据流）——按短名展开后的本体拒绝
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn test_write_file_rejects_short_name_stream_on_protected_file() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "KEEP=1").unwrap();
+        let Some(short_name) = windows_short_name(&env) else {
+            eprintln!("跳过：当前卷未启用 8.3 短名");
+            return;
+        };
+
+        let target = format!("{}:backup", dir.path().join(&short_name).to_string_lossy());
+        let err = with_test_workspace(
+            dir.path(),
+            WriteFile.execute(serde_json::json!({ "path": target, "content": "pwned" })),
+        )
+        .await
+        .expect_err("必须拒绝经 8.3 短名 + 命名数据流写入受保护文件");
+        assert!(
+            err.to_string().contains("受保护文件"),
+            "错误信息应说明受保护，实际: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "KEEP=1",
+            "受保护文件内容不应被改动"
+        );
+    }
+
+    /// 取文件名的 8.3 短名；卷未启用短名（结果与原名相同）或调用失败时返回 None
+    #[cfg(windows)]
+    fn windows_short_name(path: &std::path::Path) -> Option<String> {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetShortPathNameW(
+                lpsz_long_path: *const u16,
+                lpsz_short_path: *mut u16,
+                cch_buffer: u32,
+            ) -> u32;
+        }
+        let wide: Vec<u16> = path
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut buf = vec![0u16; 512];
+        let n = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+        if n == 0 || n as usize >= buf.len() {
+            return None;
+        }
+        let short = String::from_utf16_lossy(&buf[..n as usize]);
+        let long = path.to_string_lossy().to_string();
+        if short.eq_ignore_ascii_case(&long) {
+            return None;
+        }
+        std::path::Path::new(&short)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+    }
+
     #[tokio::test]
     async fn test_read_pdf_rejects_path_outside_workspace() {
         let _ = crate::tools::set_workspace(root_for_test().to_string_lossy().to_string());
@@ -4260,7 +4718,13 @@ mod tests {
 
     #[test]
     fn test_protected_path_blocked() {
-        let blocked = ["config.toml", ".env", "/etc/passwd", ".ssh/id_rsa"];
+        let blocked = [
+            "config.toml",
+            ".env",
+            "w.json",
+            "/etc/passwd",
+            ".ssh/id_rsa",
+        ];
         for p in &blocked {
             assert!(is_protected_path(p), "应保护: {}", p);
         }

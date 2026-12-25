@@ -71,30 +71,6 @@ pub async fn parse_document_text(file_path: &str) -> Result<String, String> {
 // 路径安全检查
 // ---------------------------------------------------------------------------
 
-const PROTECTED_FILES: &[&str] = &[
-    "config.toml",
-    ".env",
-    "config.yaml",
-    "config.json",
-    "credentials.json",
-    "secrets.toml",
-    "secrets.env",
-    ".ssh/id_rsa",
-    ".ssh/id_ed25519",
-    ".ssh/authorized_keys",
-    "/etc/passwd",
-    "/etc/shadow",
-    "/etc/hosts",
-];
-
-fn is_protected_path(path: &str) -> bool {
-    let normalized = path.replace('\\', "/").to_lowercase();
-    PROTECTED_FILES.iter().any(|p| {
-        let p = p.to_lowercase();
-        normalized == p || normalized.ends_with(&format!("/{p}"))
-    })
-}
-
 fn check_file_path(path: &str) -> Result<String, ToolError> {
     if !Path::new(path).exists() {
         return Err(ToolError::ExecutionFailed(format!(
@@ -109,7 +85,8 @@ fn check_file_path(path: &str) -> Result<String, ToolError> {
         .to_string_lossy()
         .to_string();
 
-    if is_protected_path(&resolved) {
+    // 复用 builtin 的受保护名单，避免两份名单漂移
+    if crate::tools::builtin::is_protected_path(&resolved) {
         return Err(ToolError::ExecutionFailed(format!(
             "⛔ 路径 '{path}' 是受保护文件"
         )));
