@@ -607,29 +607,10 @@ impl App {
               流程和操作步骤属于 skill，不属于记忆。",
         );
 
-        // ---- 读取 USER.md + MEMORY.md 注入到 prompt ---
-        let memory_section = {
-            let mut parts = Vec::new();
-            let user_md_path = self.memories_dir.join("USER.md");
-            if user_md_path.exists() {
-                match std::fs::read_to_string(&user_md_path) {
-                    Ok(content) if !content.trim().is_empty() => {
-                        parts.push(format!("\n## 持久记忆（跨会话保留）\n{}\n", content.trim()));
-                    }
-                    _ => {}
-                }
-            }
-            let memory_md_path = self.memories_dir.join("MEMORY.md");
-            if memory_md_path.exists() {
-                match std::fs::read_to_string(&memory_md_path) {
-                    Ok(content) if !content.trim().is_empty() => {
-                        parts.push(format!("\n## 笔记记忆\n{}\n", content.trim()));
-                    }
-                    _ => {}
-                }
-            }
-            parts.join("")
-        };
+        // ---- 读取 USER.md + MEMORY.md 注入到 prompt（与 Gateway 共用同一实现）----
+        let memory_section = crate::agent::memory_md_section(&self.memories_dir);
+
+        // ---- 构建系统提示词后缀（工具列表 + 技能占位） ----
 
         // ---- 构建系统提示词后缀（工具列表 + 技能占位） ----
         // 工具清单从注册表动态生成，避免「共 17 个」这类硬编码漂移。

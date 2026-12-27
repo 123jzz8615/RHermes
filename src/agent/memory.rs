@@ -8,7 +8,6 @@
 //! 存储：SQLite + FTS5 全文索引
 
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use rusqlite::{Connection, params};
@@ -149,6 +148,27 @@ pub struct MemoryEntry {
 /// 历史数据迁移时旧条目（scope = ''）归属的默认作用域（旧版单用户 TUI 形态）
 pub const TUI_SCOPE: &str = "tui:local";
 
+/// 读取 memories 目录下的 USER.md / MEMORY.md，拼成系统提示词里的记忆段
+///
+/// TUI 与 Gateway 共用（此前只有 TUI 注入 —— 渠道会话看不到文件型记忆）。
+/// 文件不存在 / 为空 → 返回空串。
+pub fn memory_md_section(memories_dir: &Path) -> String {
+    let mut parts = Vec::new();
+    let user_md = memories_dir.join("USER.md");
+    if let Ok(content) = std::fs::read_to_string(&user_md) {
+        if !content.trim().is_empty() {
+            parts.push(format!("\n## 持久记忆（跨会话保留）\n{}\n", content.trim()));
+        }
+    }
+    let memory_md = memories_dir.join("MEMORY.md");
+    if let Ok(content) = std::fs::read_to_string(&memory_md) {
+        if !content.trim().is_empty() {
+            parts.push(format!("\n## 笔记记忆\n{}\n", content.trim()));
+        }
+    }
+    parts.join("")
+}
+
 impl MemoryEntry {
     pub fn tags_str(&self) -> String {
         self.tags.join(", ")
@@ -162,10 +182,6 @@ impl MemoryEntry {
 /// 三层记忆系统
 pub struct MemorySystem {
     db: Connection,
-    /// 最后 nudge 时间
-    last_nudge: Instant,
-    /// nudge 间隔
-    nudge_interval: Duration,
 }
 
 impl MemorySystem {
@@ -298,11 +314,7 @@ impl MemorySystem {
             "CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope);",
         );
 
-        Ok(Self {
-            db,
-            last_nudge: Instant::now(),
-            nudge_interval: Duration::from_secs(300), // 5 分钟
-        })
+        Ok(Self { db })
     }
 
     // ---- 写入 ----
@@ -311,6 +323,24 @@ impl MemorySystem {
     pub fn store(&mut self, entry: StoreMemory) -> Result<i64, MemoryError> {
         let now = Utc::now().to_rfc3339();
         let tags_str = entry.tags.join(",");
+
+        // 去重：同作用域 + 同内容已存在 → 不重复插入（返回既有 id，刷新访问计数）
+        // 自动入库（每轮问答）会被反复触发同一内容，靠这条拦住堆积
+        let existing: Option<i64> = self
+            .db
+            .query_row(
+                "SELECT id FROM memories WHERE scope = ?1 AND content = ?2 ORDER BY id LIMIT 1",
+                params![entry.scope, entry.content],
+                |row| row.get(0),
+            )
+            .ok();
+        if let Some(id) = existing {
+            let _ = self.db.execute(
+                "UPDATE memories SET last_accessed = ?1, access_count = access_count + 1 WHERE id = ?2",
+                params![now, id],
+            );
+            return Ok(id);
+        }
 
         self.db
             .execute(
@@ -554,6 +584,44 @@ impl MemorySystem {
             }
         }
 
+        // 中文兜底：simple 扩展不可用时 unicode61 把整段中文当一个 token（中文查询 0 命中）。
+        // FTS 零命中且查询含非 ASCII 字符 → 退回 LIKE 子串匹配（全表扫，个人库可接受）。
+        if entries.is_empty() && cleaned.chars().any(|c| !c.is_ascii()) {
+            let escaped = cleaned
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let pattern = format!("%{escaped}%");
+            let (sql, scoped) = if scope.is_some() {
+                (
+                    "SELECT id, memory_type, content, tags, project, created_at, last_accessed, access_count, scope
+                     FROM memories WHERE content LIKE ?1 ESCAPE '\\' AND scope = ?2
+                     ORDER BY last_accessed DESC LIMIT ?3",
+                    true,
+                )
+            } else {
+                (
+                    "SELECT id, memory_type, content, tags, project, created_at, last_accessed, access_count, scope
+                     FROM memories WHERE content LIKE ?1 ESCAPE '\\'
+                     ORDER BY last_accessed DESC LIMIT ?2",
+                    false,
+                )
+            };
+            if let Ok(mut stmt) = self.db.prepare(sql) {
+                let rows = if scoped {
+                    stmt.query_map(
+                        params![pattern, scope.unwrap_or(""), limit as i64],
+                        Self::map_entry,
+                    )
+                } else {
+                    stmt.query_map(params![pattern, limit as i64], Self::map_entry)
+                };
+                if let Ok(iter) = rows {
+                    entries = iter.filter_map(|r| r.ok()).collect();
+                }
+            }
+        }
+
         Ok(entries)
     }
 
@@ -608,21 +676,46 @@ impl MemorySystem {
         Ok(affected > 0)
     }
 
-    // ---- Nudge 机制 ----
+    /// 更新一条记忆的内容（SQLite 侧此前只有 store/delete，没有 update）
+    ///
+    /// 同步 FTS 索引（删旧插新）；保留 memory_type / tags / project / scope。
+    /// 返回是否命中并更新。
+    pub fn update(&mut self, id: i64, content: &str) -> Result<bool, MemoryError> {
+        // 旧值必须先读出：memories_fts 是外部内容表（content=memories），
+        // 删索引必须用 FTS5 的 'delete' 指令并带上旧的 content/tags，
+        // 直接 DELETE 索引行不会被删除（旧词会继续命中）。
+        let old: Option<(String, String)> = self
+            .db
+            .query_row(
+                "SELECT content, tags FROM memories WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        let Some((old_content, tags)) = old else {
+            return Ok(false);
+        };
 
-    /// 检查是否需要 nudge 用户
-    pub fn should_nudge(&mut self) -> Option<String> {
-        if self.last_nudge.elapsed() >= self.nudge_interval {
-            self.last_nudge = Instant::now();
-            Some("有想记住的内容吗？输入 /remember <内容> 保存到记忆。".into())
-        } else {
-            None
-        }
-    }
-
-    /// 设置 nudge 间隔
-    pub fn set_nudge_interval(&mut self, secs: u64) {
-        self.nudge_interval = Duration::from_secs(secs);
+        self.db
+            .execute(
+                "UPDATE memories SET content = ?1, last_accessed = ?2 WHERE id = ?3",
+                params![content, Utc::now().to_rfc3339(), id],
+            )
+            .map_err(MemoryError::Execute)?;
+        // 删旧索引（'delete' 指令 + 旧列值）→ 插新索引
+        self.db
+            .execute(
+                "INSERT INTO memories_fts(memories_fts, rowid, content, tags) VALUES ('delete', ?1, ?2, ?3)",
+                params![id, old_content, tags],
+            )
+            .map_err(MemoryError::Execute)?;
+        self.db
+            .execute(
+                "INSERT INTO memories_fts(rowid, content, tags) VALUES (?1, ?2, ?3)",
+                params![id, content, tags],
+            )
+            .map_err(MemoryError::Execute)?;
+        Ok(true)
     }
 
     // ---- 统计 ----
@@ -664,38 +757,6 @@ impl MemorySystem {
             access_count: row.get::<_, i64>(7)? as u64,
             scope: row.get(8)?,
         })
-    }
-
-    /// 将记忆同步导出到 MEMORY.md（用户可读的 Markdown 格式）
-    pub fn export_memory_md(
-        &self,
-        path: &std::path::Path,
-        project: &str,
-        limit: usize,
-    ) -> Result<(), MemoryError> {
-        let entries = self.list(None, project, limit)?;
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let mut content =
-            String::from("# 系统记忆\n\n> ⚠ 此文件由 AI 自动维护，你也可以手动编辑。\n\n");
-        for entry in &entries {
-            let tag_str = if entry.tags.is_empty() {
-                String::new()
-            } else {
-                format!(" `[{}]`", entry.tags.join(", "))
-            };
-            let preview: String = entry.content.chars().take(200).collect();
-            content.push_str(&format!("- {}{}\n", preview, tag_str));
-            if entry.content.chars().count() > 200 {
-                content.push_str("  *(截断)*\n");
-            }
-        }
-        if entries.is_empty() {
-            content.push_str("*(暂无记忆)*\n");
-        }
-        let _ = std::fs::write(path, content);
-        Ok(())
     }
 
     // ============================================================
@@ -850,77 +911,6 @@ impl MemorySystem {
         }
 
         Ok(())
-    }
-
-    /// 从记忆条目聚合更新画像
-    pub fn aggregate_profile(
-        &self,
-        entries: &[MemoryEntry],
-        user_md_path: Option<&std::path::Path>,
-    ) -> Result<UserProfile, MemoryError> {
-        let mut profile = self.load_profile()?;
-        profile.total_messages += entries.len() as u32;
-        profile.session_count += 1;
-
-        let all_text: String = entries
-            .iter()
-            .map(|e| e.content.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-
-        let lang_keywords = [
-            "rust",
-            "python",
-            "javascript",
-            "typescript",
-            "go",
-            "java",
-            "c++",
-            "c#",
-            "sql",
-            "bash",
-            "powershell",
-            "react",
-            "vue",
-            "docker",
-            "kubernetes",
-            "html",
-            "css",
-        ];
-        let found: Vec<&str> = lang_keywords
-            .iter()
-            .filter(|kw| all_text.to_lowercase().contains(*kw))
-            .copied()
-            .collect();
-        if !found.is_empty() {
-            profile.preferred_languages = found.join(", ");
-        }
-
-        let tasks = [
-            ("代码审查", "code_review"),
-            ("调试", "debugging"),
-            ("重构", "refactoring"),
-            ("测试", "testing"),
-            ("部署", "deployment"),
-            ("文档", "documentation"),
-            ("性能优化", "optimization"),
-            ("安全", "security"),
-            ("数据库", "database"),
-            ("前端", "frontend"),
-            ("后端", "backend"),
-            ("架构", "architecture"),
-        ];
-        let found_t: Vec<&str> = tasks
-            .iter()
-            .filter(|(k, _)| all_text.contains(*k))
-            .map(|(_, t)| *t)
-            .collect();
-        if !found_t.is_empty() {
-            profile.common_tasks = found_t.join(", ");
-        }
-
-        self.save_profile(&profile, user_md_path)?;
-        Ok(profile)
     }
 
     // ============================================================
@@ -1351,20 +1341,6 @@ mod tests {
         assert_eq!(MemoryType::from_str("invalid"), None);
     }
 
-    #[test]
-    fn test_nudge_interval() {
-        let (_tmp, mut ms) = setup_memory();
-        // 设置一个极长间隔确保不触发
-        ms.set_nudge_interval(86_400); // 24 小时
-        assert!(ms.should_nudge().is_none());
-        assert!(ms.should_nudge().is_none()); // 仍然不触发
-
-        // 设置短间隔后触发
-        ms.set_nudge_interval(1); // 1 秒
-        // 理论上 1 秒已经过去（测试执行时间），所以会触发
-        // 但为了可靠性，这里不 assert 具体行为
-    }
-
     // ---- scope 隔离（多用户不串记忆）----
 
     #[test]
@@ -1426,5 +1402,86 @@ mod tests {
         assert_eq!(hits[0].scope, TUI_SCOPE);
         // 其他作用域看不到旧条目
         assert!(ms.search_scoped("telegram:123", "oldlegacy", 10).unwrap().is_empty());
+    }
+
+    // ---- 去重 / 更新 / 中文 LIKE 兜底 ----
+
+    #[test]
+    fn test_store_dedupes_same_scope_and_content() {
+        let (_tmp, mut ms) = setup_memory();
+        let id1 = ms
+            .remember_scoped("dedupe phrase alpha", &[], "rhermes", "chat:1")
+            .unwrap();
+        let id2 = ms
+            .remember_scoped("dedupe phrase alpha", &[], "rhermes", "chat:1")
+            .unwrap();
+        assert_eq!(id1, id2, "同作用域同内容应复用既有 id");
+        assert_eq!(ms.list(None, "rhermes", 10).unwrap().len(), 1, "不应重复插入");
+
+        // 不同作用域同内容 → 各自独立（不串）
+        let id3 = ms
+            .remember_scoped("dedupe phrase alpha", &[], "rhermes", "chat:2")
+            .unwrap();
+        assert_ne!(id1, id3);
+        assert_eq!(ms.list(None, "rhermes", 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_update_memory_syncs_fts() {
+        let (_tmp, mut ms) = setup_memory();
+        let id = ms
+            .remember_scoped("oldword content alpha", &["t1"], "rhermes", "chat:1")
+            .unwrap();
+        assert!(ms.update(id, "newword content beta").unwrap());
+
+        let entry = ms.get(id).unwrap().expect("条目仍应存在");
+        assert_eq!(entry.content, "newword content beta");
+        assert_eq!(entry.tags, vec!["t1".to_string()], "tags 应保留");
+        assert_eq!(entry.scope, "chat:1", "scope 应保留");
+
+        // FTS 同步：新词可搜到，旧词搜不到
+        assert_eq!(ms.search_scoped("chat:1", "newword", 10).unwrap().len(), 1);
+        assert!(ms.search_scoped("chat:1", "oldword", 10).unwrap().is_empty());
+
+        // 不存在的 id → false
+        assert!(!ms.update(999999, "nope").unwrap());
+    }
+
+    #[test]
+    fn test_chinese_like_fallback_without_simple_ext() {
+        let (_tmp, mut ms) = setup_memory();
+        ms.remember_scoped("513530港股通红利ETF做T策略，三层网格", &[], "rhermes", "chat:1")
+            .unwrap();
+        ms.remember_scoped("另一条中文记忆：网格交易", &[], "rhermes", "chat:2")
+            .unwrap();
+
+        // 有 simple 扩展时走 FTS 命中；没有时退回 LIKE 子串 —— 两种环境都应命中本作用域那条
+        let hits = ms.search_scoped("chat:1", "网格", 10).unwrap();
+        assert_eq!(hits.len(), 1, "中文查询应命中本作用域记忆: {hits:?}");
+        assert!(hits[0].content.contains("513530"));
+        assert!(hits[0].content.contains("网格"));
+    }
+
+    // ---- 文件型记忆注入（TUI / Gateway 共用）----
+
+    #[test]
+    fn test_memory_md_section_includes_user_and_memory_files() {
+        let dir = tempfile::tempdir().unwrap();
+        // 空目录 → 空串
+        assert!(memory_md_section(dir.path()).is_empty());
+
+        std::fs::write(dir.path().join("USER.md"), "用户偏好简洁回复\n").unwrap();
+        std::fs::write(dir.path().join("MEMORY.md"), "项目用 pytest\n").unwrap();
+        let section = memory_md_section(dir.path());
+        assert!(section.contains("## 持久记忆（跨会话保留）"), "应含 USER.md 段: {section}");
+        assert!(section.contains("用户偏好简洁回复"));
+        assert!(section.contains("## 笔记记忆"), "应含 MEMORY.md 段: {section}");
+        assert!(section.contains("项目用 pytest"));
+
+        // 空白内容文件 → 不产生空段
+        std::fs::write(dir.path().join("USER.md"), "   \n").unwrap();
+        let section = memory_md_section(dir.path());
+        assert!(!section.contains("持久记忆"), "空白 USER.md 不应成段: {section}");
+        assert!(section.contains("笔记记忆"));
     }
 }

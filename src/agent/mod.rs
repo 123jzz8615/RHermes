@@ -15,7 +15,6 @@ mod curator;
 mod event_sink;
 pub mod guardrails;
 mod memory;
-mod memory_manager;
 mod repair;
 mod router;
 mod session;
