@@ -144,32 +144,17 @@ pub trait Tool: Send + Sync {
 // 工具错误
 // ---------------------------------------------------------------------------
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ToolError {
+    #[error("缺少必需参数: {0}")]
     MissingParam(String),
+    #[error("参数无效: {0}")]
     InvalidParam(String),
+    #[error("执行失败: {0}")]
     ExecutionFailed(String),
-    Io(std::io::Error),
+    #[error("IO 错误: {0}")]
+    Io(#[from] std::io::Error),
 }
-
-impl std::fmt::Display for ToolError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::MissingParam(p) => write!(f, "缺少必需参数: {p}"),
-            Self::InvalidParam(p) => write!(f, "参数无效: {p}"),
-            Self::ExecutionFailed(e) => write!(f, "执行失败: {e}"),
-            Self::Io(e) => write!(f, "IO 错误: {e}"),
-        }
-    }
-}
-
-impl From<std::io::Error> for ToolError {
-    fn from(e: std::io::Error) -> Self {
-        Self::Io(e)
-    }
-}
-
-impl std::error::Error for ToolError {}
 
 // ---------------------------------------------------------------------------
 // 工具注册表

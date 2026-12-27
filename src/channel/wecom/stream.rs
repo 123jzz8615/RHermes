@@ -24,7 +24,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::channel::{Channel, InboundMessage};
+use crate::channel::{Channel, ChannelError, InboundMessage};
 use crate::core::Config;
 use crate::core::lock::lock_recover;
 
@@ -683,8 +683,11 @@ impl Channel for WeComStreamChannel {
         })
     }
 
-    async fn send_message(&self, chat_id: &str, text: &str) -> Result<(), String> {
-        self.api.send_text(chat_id, text).await
+    async fn send_message(&self, chat_id: &str, text: &str) -> Result<(), ChannelError> {
+        self.api
+            .send_text(chat_id, text)
+            .await
+            .map_err(ChannelError::Send)
     }
 
     fn name(&self) -> &'static str {

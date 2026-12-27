@@ -29,23 +29,17 @@ struct TokenCache {
     expires_at: Instant,
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum QqError {
+    #[error("HTTP 错误: {0}")]
     Http(String),
+    #[error("QQ API 错误: {0}")]
     Api(String),
+    #[error("QQ 认证错误: {0}")]
     Auth(String),
 }
 
-impl std::fmt::Display for QqError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            QqError::Http(e) => write!(f, "HTTP 错误: {e}"),
-            QqError::Api(e) => write!(f, "QQ API 错误: {e}"),
-            QqError::Auth(e) => write!(f, "QQ 认证错误: {e}"),
-        }
-    }
-}
-
+// From 含 to_string 包装逻辑（reqwest 错误 → Http 字符串），语义与 #[from] 不等价，保留手写
 impl From<reqwest::Error> for QqError {
     fn from(e: reqwest::Error) -> Self {
         QqError::Http(e.to_string())

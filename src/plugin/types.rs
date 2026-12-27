@@ -80,30 +80,21 @@ impl PluginOutput {
 }
 
 /// Plugin 系统统一错误
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum PluginError {
     /// 配置/加载错误（registry.toml 解析失败、wasm 不存在等）
+    #[error("插件配置错误: {0}")]
     Config(String),
     /// 插件未找到
+    #[error("插件未找到: {0}")]
     NotFound(String),
     /// 执行失败
+    #[error("插件执行失败: {0}")]
     ExecutionFailed(String),
     /// 沙盒内部错误（Extism）
+    #[error("Wasm 沙盒错误: {0}")]
     Extism(String),
 }
-
-impl std::fmt::Display for PluginError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Config(m) => write!(f, "插件配置错误: {m}"),
-            Self::NotFound(n) => write!(f, "插件未找到: {n}"),
-            Self::ExecutionFailed(m) => write!(f, "插件执行失败: {m}"),
-            Self::Extism(m) => write!(f, "Wasm 沙盒错误: {m}"),
-        }
-    }
-}
-
-impl std::error::Error for PluginError {}
 
 /// registry.toml 单个插件条目
 #[derive(Debug, Clone, Deserialize)]

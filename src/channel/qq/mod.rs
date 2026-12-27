@@ -18,7 +18,7 @@ use tokio::sync::broadcast;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-use crate::channel::{Channel, ChannelStatus, InboundMessage};
+use crate::channel::{Channel, ChannelError, ChannelStatus, InboundMessage};
 use crate::core::Config;
 
 use api::{C2cMessage, GroupMessage, QqApi, QqError};
@@ -503,7 +503,7 @@ impl Channel for QqChannel {
         })
     }
 
-    async fn send_message(&self, chat_id: &str, text: &str) -> Result<(), String> {
+    async fn send_message(&self, chat_id: &str, text: &str) -> Result<(), ChannelError> {
         // 被动回复：携带最近入站消息的 msg_id + 递增 msg_seq
         // （QQ 官方要求群/私聊回复引用 msg_id 才能可靠送达，
         //   窗口外或配额用尽时自动回落为主动消息）
@@ -519,9 +519,9 @@ impl Channel for QqChannel {
                 self.api
                     .send_c2c_message(chat_id, text, id_ref, msg_seq)
                     .await
-                    .map_err(|e| format!("{e}"))
+                    .map_err(ChannelError::from)
             }
-            Err(e) => Err(format!("{e}")),
+            Err(e) => Err(e.into()),
         }
     }
 

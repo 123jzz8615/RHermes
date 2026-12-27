@@ -793,33 +793,18 @@ impl SkillEngine {
 // 错误类型
 // ---------------------------------------------------------------------------
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum SkillError {
-    Io(std::io::Error),
+    #[error("IO 错误: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("无效名称: {0}")]
     InvalidName(String),
+    #[error("技能「{0}」已存在")]
     AlreadyExists(String),
+    #[error("技能「{0}」不存在")]
     NotFound(String),
+    #[error("解析错误: {0}")]
     Parse(String),
-}
-
-impl std::fmt::Display for SkillError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "IO 错误: {e}"),
-            Self::InvalidName(msg) => write!(f, "无效名称: {msg}"),
-            Self::AlreadyExists(name) => write!(f, "技能「{name}」已存在"),
-            Self::NotFound(name) => write!(f, "技能「{name}」不存在"),
-            Self::Parse(msg) => write!(f, "解析错误: {msg}"),
-        }
-    }
-}
-
-impl std::error::Error for SkillError {}
-
-impl From<std::io::Error> for SkillError {
-    fn from(e: std::io::Error) -> Self {
-        Self::Io(e)
-    }
 }
 
 // ---------------------------------------------------------------------------

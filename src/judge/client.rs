@@ -13,27 +13,23 @@ use crate::judge::types::{JudgeRequest, JudgeResponse};
 // ---------------------------------------------------------------------------
 
 /// 判断层错误（对齐全库惯例：自定义枚举）
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum JudgeError {
     /// 网络/超时等传输层错误
+    #[error("判断层网络错误: {0}")]
     Http(String),
     /// API 返回非 2xx（400 校验错误 / 401 未授权 / 5xx）
+    #[error("{}", api_display(.status, .body))]
     Api { status: u16, body: String },
     /// 响应体反序列化失败（API 结构变动）
+    #[error("判断层响应解析失败: {0}")]
     Deserialize(String),
 }
 
-impl std::fmt::Display for JudgeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Http(e) => write!(f, "判断层网络错误: {e}"),
-            Self::Api { status, body } => {
-                let brief: String = body.chars().take(200).collect();
-                write!(f, "判断层 API 错误(HTTP {status}): {brief}")
-            }
-            Self::Deserialize(e) => write!(f, "判断层响应解析失败: {e}"),
-        }
-    }
+/// `Api` 的 Display 文案（body 截断到 200 字符，与原手写实现一致）
+fn api_display(status: &u16, body: &str) -> String {
+    let brief: String = body.chars().take(200).collect();
+    format!("判断层 API 错误(HTTP {status}): {brief}")
 }
 
 // ---------------------------------------------------------------------------

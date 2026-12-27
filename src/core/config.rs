@@ -2001,24 +2001,15 @@ fn find_value_in_toml(value: &toml::Value, section: &[String], key: &str) -> Opt
 // 错误类型
 // ---------------------------------------------------------------------------
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
+    #[error("IO 错误: {0}")]
     Io(std::io::Error),
+    #[error("配置解析错误: {0}")]
     Parse(toml::de::Error),
+    #[error("配置序列化错误: {0}")]
     Serialize(toml::ser::Error),
 }
-
-impl std::fmt::Display for ConfigError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "IO 错误: {e}"),
-            Self::Parse(e) => write!(f, "配置解析错误: {e}"),
-            Self::Serialize(e) => write!(f, "配置序列化错误: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for ConfigError {}
 
 // ---------------------------------------------------------------------------
 // 测试

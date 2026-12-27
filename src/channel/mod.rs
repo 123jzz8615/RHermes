@@ -6,9 +6,11 @@
 //! - Telegram / Discord
 //! - 任何实现 Channel trait 的输入源
 
+mod error;
 mod manager;
 mod types;
 
+pub use error::ChannelError;
 pub use manager::ChannelManager;
 pub use types::InboundMessage;
 
@@ -124,7 +126,7 @@ pub trait Channel: Send + Sync {
     ) -> JoinHandle<()>;
 
     /// 向指定会话发送文本消息
-    async fn send_message(&self, chat_id: &str, text: &str) -> Result<(), String>;
+    async fn send_message(&self, chat_id: &str, text: &str) -> Result<(), ChannelError>;
 
     /// 通道名称
     fn name(&self) -> &'static str;
@@ -133,7 +135,7 @@ pub trait Channel: Send + Sync {
     ///
     /// 默认实现回退为纯文本 send_message。
     /// 支持格式的通道（如 Telegram）应重写此方法以使用 MarkdownV2 等。
-    async fn send_formatted(&self, chat_id: &str, text: &str) -> Result<(), String> {
+    async fn send_formatted(&self, chat_id: &str, text: &str) -> Result<(), ChannelError> {
         self.send_message(chat_id, text).await
     }
 
@@ -159,7 +161,7 @@ pub trait Channel: Send + Sync {
     /// 发送打字状态（typing indicator）
     ///
     /// 默认空实现，支持此功能的通道（如 Telegram）应重写。
-    async fn send_typing(&self, _chat_id: &str) -> Result<(), String> {
+    async fn send_typing(&self, _chat_id: &str) -> Result<(), ChannelError> {
         Ok(())
     }
 }

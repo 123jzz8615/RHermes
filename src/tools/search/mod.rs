@@ -30,23 +30,16 @@ pub struct SearchResult {
 // SearchEngine trait
 // ---------------------------------------------------------------------------
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum SearchError {
+    #[error("网络错误: {0}")]
     Network(String),
+    #[error("解析错误: {0}")]
     Parse(String),
+    #[error("搜索超时")]
     Timeout,
+    #[error("无结果")]
     NoResults,
-}
-
-impl std::fmt::Display for SearchError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SearchError::Network(e) => write!(f, "网络错误: {e}"),
-            SearchError::Parse(e) => write!(f, "解析错误: {e}"),
-            SearchError::Timeout => write!(f, "搜索超时"),
-            SearchError::NoResults => write!(f, "无结果"),
-        }
-    }
 }
 
 #[async_trait]

@@ -19,31 +19,18 @@ use tokio::task::JoinHandle;
 // 错误类型
 // ---------------------------------------------------------------------------
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum McpError {
-    Io(std::io::Error),
+    #[error("IO 错误: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("JSON 解析失败: {0}")]
     Parse(String),
+    #[error("传输错误: {0}")]
     Transport(String),
+    #[error("Server 错误: {0}")]
     Server(Value),
+    #[error("配置错误: {0}")]
     Config(String),
-}
-
-impl std::fmt::Display for McpError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "IO 错误: {e}"),
-            Self::Parse(e) => write!(f, "JSON 解析失败: {e}"),
-            Self::Transport(e) => write!(f, "传输错误: {e}"),
-            Self::Server(v) => write!(f, "Server 错误: {}", v),
-            Self::Config(e) => write!(f, "配置错误: {e}"),
-        }
-    }
-}
-
-impl From<std::io::Error> for McpError {
-    fn from(e: std::io::Error) -> Self {
-        Self::Io(e)
-    }
 }
 
 // ---------------------------------------------------------------------------
