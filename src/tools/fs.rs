@@ -4,7 +4,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-use walkdir::WalkDir;
 
 use async_trait::async_trait;
 use regex::Regex;
@@ -486,11 +485,16 @@ impl Tool for Glob {
                     files.push(name.to_string());
                 }
             } else {
-                for entry in WalkDir::new(root_path)
+                // WalkBuilder 全过滤关闭（hidden/git_ignore/ignore/parents），
+                // 与原 WalkDir 语义一致：不跳过隐藏文件与被 gitignore 的文件
+                let walk = WalkBuilder::new(root_path)
+                    .hidden(false)
+                    .git_ignore(false)
+                    .ignore(false)
+                    .parents(false)
                     .follow_links(false)
-                    .into_iter()
-                    .filter_map(|e| e.ok())
-                {
+                    .build();
+                for entry in walk.filter_map(|e| e.ok()) {
                     if files.len() >= MAX_RESULTS {
                         break;
                     }
