@@ -111,6 +111,9 @@ pub struct Config {
     /// Jev 决策模型配置（D18 判断层）
     #[serde(default)]
     pub jev: JevConfig,
+    /// 审批分级配置（Approval Gate）
+    #[serde(default)]
+    pub approval: ApprovalConfig,
 }
 
 // ---------------------------------------------------------------------------
@@ -1036,6 +1039,80 @@ fn default_bootstrap_tools() -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// 审批分级配置（Approval Gate）
+// ---------------------------------------------------------------------------
+
+/// 审批策略模式
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalMode {
+    /// 不启用闸门，行为与改造前完全一致（默认）
+    #[default]
+    Legacy,
+    /// 危险档交给 Approver 询问（TUI 弹窗；无审批通道的来源按拒绝处理）
+    Ask,
+    /// 直接放行（yolo）
+    Auto,
+    /// 直接拒绝
+    Deny,
+}
+
+/// 审批分级配置（Approval Gate）
+///
+/// 风险档（只读 / 写入 / 执行 / 联网）由 `src/tools/approval.rs` 的内置分级表决定；
+/// 本配置只负责**按来源**给出策略。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalConfig {
+    /// 未列出来源的缺省策略（legacy | ask | auto | deny，默认 legacy）
+    #[serde(default)]
+    pub mode: ApprovalMode,
+    /// 按来源覆盖（来源 = session key 前缀：tui / acp / telegram / wechat / wecom / qq）
+    #[serde(default)]
+    pub origins: HashMap<String, ApprovalMode>,
+    /// 不询问直接放行的工具名（即使属于危险档，如 ["run_command"]）
+    #[serde(default)]
+    pub allow_tools: Vec<String>,
+    /// 询问超时秒数（超时按拒绝处理；0 = 不超时）
+    #[serde(default = "default_approval_timeout_secs")]
+    pub timeout_secs: u64,
+}
+
+impl Default for ApprovalConfig {
+    fn default() -> Self {
+        Self {
+            mode: ApprovalMode::Legacy,
+            origins: HashMap::new(),
+            allow_tools: Vec::new(),
+            timeout_secs: default_approval_timeout_secs(),
+        }
+    }
+}
+
+impl ApprovalConfig {
+    /// 取某来源的策略（未列入 `origins` 时回落 `mode`）
+    pub fn mode_for(&self, origin: &str) -> ApprovalMode {
+        self.origins
+            .get(origin)
+            .copied()
+            .unwrap_or(self.mode)
+    }
+}
+
+fn default_approval_timeout_secs() -> u64 {
+    120
+}
+
+/// 策略模式的 TOML 取值（与 serde rename_all = "lowercase" 一致）
+fn approval_mode_str(m: ApprovalMode) -> &'static str {
+    match m {
+        ApprovalMode::Legacy => "legacy",
+        ApprovalMode::Ask => "ask",
+        ApprovalMode::Auto => "auto",
+        ApprovalMode::Deny => "deny",
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Context 折叠配置（D23：docs/decisions/D23-context-fold.md §2.6）
 // ---------------------------------------------------------------------------
 
@@ -1163,6 +1240,7 @@ impl Default for Config {
             liteparse: LiteParseSettings::default(),
             knowledge: KnowledgeConfig::default(),
             jev: JevConfig::default(),
+            approval: ApprovalConfig::default(),
         }
     }
 }
@@ -1581,6 +1659,49 @@ impl Config {
             "bootstrap_tools = {}\n\n",
             d.agent.bootstrap_tools
         ));
+        s.push('\n');
+
+        // ── 审批分级（Approval Gate）──
+        s.push_str("# ── 审批分级（Approval Gate）──\n");
+        s.push_str("# 风险档：只读 / 写入 / 执行 / 联网；只读档恒放行，不询问\n");
+        s.push_str("# 策略：legacy=不启用闸门（默认，行为同改造前）· ask=危险档询问 · auto=放行 · deny=拒绝\n");
+        s.push_str("[approval]\n");
+        s.push_str(&format!(
+            "mode = \"{}\"\n",
+            approval_mode_str(d.approval.mode)
+        ));
+        s.push_str("# 不询问直接放行的工具名（即使属于危险档），如 [\"run_command\"]\n");
+        if d.approval.allow_tools.is_empty() {
+            s.push_str("# allow_tools = []\n");
+        } else {
+            let tools: String = d
+                .approval
+                .allow_tools
+                .iter()
+                .map(|t| format!("\"{t}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            s.push_str(&format!("allow_tools = [{tools}]\n"));
+        }
+        s.push_str("# 询问超时秒数（超时按拒绝处理；0 = 不超时）\n");
+        s.push_str(&format!("timeout_secs = {}\n", d.approval.timeout_secs));
+        if d.approval.origins.is_empty() {
+            s.push_str("# 按来源覆盖（来源 = session key 前缀：tui / acp / telegram / wechat / wecom / qq）\n");
+            s.push_str("# [approval.origins]\n");
+            s.push_str("# tui = \"ask\"\n");
+            s.push_str("# telegram = \"deny\"\n");
+        } else {
+            s.push_str("\n[approval.origins]\n");
+            let mut keys: Vec<&String> = d.approval.origins.keys().collect();
+            keys.sort();
+            for k in keys {
+                s.push_str(&format!(
+                    "{} = \"{}\"\n",
+                    k,
+                    approval_mode_str(d.approval.origins[k])
+                ));
+            }
+        }
         s.push('\n');
 
         // ── Context 折叠配置（D23）──
@@ -2314,6 +2435,7 @@ mod tests {
             liteparse: LiteParseSettings::default(),
             knowledge: KnowledgeConfig::default(),
             jev: JevConfig::default(),
+            approval: ApprovalConfig::default(),
             // D23 §2.6：[context] 节（窗口/软 nudge/硬兜底阈值）
             context: ContextConfig {
                 window_tokens: 64000,
@@ -2362,6 +2484,7 @@ mod tests {
             "[display]",
             "[ui]",
             "[agent]",
+            "[approval]",
             "[context]",
             "[provider_pool]",
             "[channels.wecom]",
@@ -2531,6 +2654,65 @@ mod tests {
         let loaded = Config::load(&toml_path).unwrap();
         assert_eq!(loaded.request.timeout_secs, 120);
         assert_eq!(loaded.request.max_retries, 5);
+    }
+
+    // ---- 审批分级配置（Approval Gate）----
+
+    #[test]
+    fn test_approval_defaults() {
+        let cfg = Config::default();
+        assert_eq!(cfg.approval.mode, ApprovalMode::Legacy);
+        assert!(cfg.approval.origins.is_empty());
+        assert!(cfg.approval.allow_tools.is_empty());
+        assert_eq!(cfg.approval.timeout_secs, 120);
+        // mode_for：未配置来源回落全局 mode
+        assert_eq!(cfg.approval.mode_for("tui"), ApprovalMode::Legacy);
+    }
+
+    #[test]
+    fn test_approval_section_parsed() {
+        let toml_str = r#"
+[approval]
+mode = "ask"
+allow_tools = ["run_command"]
+timeout_secs = 30
+
+[approval.origins]
+tui = "ask"
+telegram = "deny"
+"#;
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(cfg.approval.mode, ApprovalMode::Ask);
+        assert_eq!(cfg.approval.allow_tools, vec!["run_command".to_string()]);
+        assert_eq!(cfg.approval.timeout_secs, 30);
+        assert_eq!(cfg.approval.mode_for("tui"), ApprovalMode::Ask);
+        assert_eq!(cfg.approval.mode_for("telegram"), ApprovalMode::Deny);
+        // 未列出来源回落全局 mode
+        assert_eq!(cfg.approval.mode_for("qq"), ApprovalMode::Ask);
+    }
+
+    #[test]
+    fn test_approval_section_missing_uses_defaults() {
+        // 整节缺失 → 默认 legacy / 120s
+        let cfg: Config = toml::from_str("[api]\nmodel = \"deepseek-v4-flash\"\n").unwrap();
+        assert_eq!(cfg.approval.mode, ApprovalMode::Legacy);
+        assert_eq!(cfg.approval.timeout_secs, 120);
+        assert_eq!(cfg.approval.mode_for("tui"), ApprovalMode::Legacy);
+    }
+
+    #[test]
+    fn test_approval_template_roundtrip() {
+        let template = Config::generate_annotated_template();
+
+        // 模板包含 [approval] 节 + 默认值（legacy）
+        assert!(template.contains("[approval]"));
+        assert!(template.contains("mode = \"legacy\""));
+        assert!(template.contains("timeout_secs = 120"));
+
+        // 模板可被解析回 Config 且 approval 为默认值
+        let parsed: Config = toml::from_str(&template).unwrap();
+        assert_eq!(parsed.approval.mode, ApprovalMode::Legacy);
+        assert_eq!(parsed.approval.timeout_secs, 120);
     }
 }
 

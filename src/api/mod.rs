@@ -488,6 +488,13 @@ pub enum ApiEvent {
         output: String,
         preview: String,
     },
+    /// 工具审批请求（Approval Gate）：TUI 弹窗询问，`respond` 回传用户决定
+    ApprovalRequest {
+        tool: String,
+        tier: crate::tools::approval::RiskTier,
+        summary: String,
+        respond: tokio::sync::oneshot::Sender<crate::tools::approval::ApprovalDecision>,
+    },
     /// 错误
     Error(String),
 }

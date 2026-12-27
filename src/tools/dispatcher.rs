@@ -37,6 +37,10 @@ pub struct ToolDispatcher {
     registry: ToolRegistry,
     /// 最大并行数
     max_concurrency: usize,
+    /// 审批分级配置（Approval Gate；默认 legacy = 不启用闸门）
+    approval: crate::core::ApprovalConfig,
+    /// 命令前缀白名单（[agent].command_allowed_prefixes）：run_command 命中即不询问
+    command_whitelist: Vec<String>,
 }
 
 impl ToolDispatcher {
@@ -45,12 +49,27 @@ impl ToolDispatcher {
         Self {
             registry,
             max_concurrency: 10,
+            approval: crate::core::ApprovalConfig::default(),
+            command_whitelist: Vec::new(),
         }
     }
 
     /// 设置最大并行数
     pub fn with_max_concurrency(mut self, n: usize) -> Self {
         self.max_concurrency = n;
+        self
+    }
+
+    /// 接上审批分级配置（Approval Gate）
+    ///
+    /// 不调用则保持 `ApprovalConfig::default()`（legacy），行为与改造前一致。
+    pub fn with_approval(
+        mut self,
+        approval: crate::core::ApprovalConfig,
+        command_whitelist: Vec<String>,
+    ) -> Self {
+        self.approval = approval;
+        self.command_whitelist = command_whitelist;
         self
     }
 
@@ -112,16 +131,20 @@ impl ToolDispatcher {
         let scope = crate::core::current_scope();
 
         let mut join_set = tokio::task::JoinSet::new();
+        let approval = self.approval.clone();
+        let whitelist = self.command_whitelist.clone();
 
         for call in calls {
             let reg = Arc::clone(&registry);
             let sem = Arc::clone(&semaphore);
             let scope = scope.clone();
+            let approval = approval.clone();
+            let whitelist = whitelist.clone();
 
             join_set.spawn(async move {
                 let run = async move {
                     let _permit = sem.acquire().await.expect("信号量获取失败");
-                    execute_tool_call(&reg, call).await
+                    execute_tool_call(&reg, call, &approval, &whitelist).await
                 };
                 match scope {
                     Some(scope) => crate::core::with_session_scope(scope, run).await,
@@ -150,7 +173,7 @@ impl ToolDispatcher {
 
     /// 串行执行单个工具调用
     async fn execute_single(&self, call: ToolCall) -> ToolResult {
-        execute_tool_call(&self.registry, call).await
+        execute_tool_call(&self.registry, call, &self.approval, &self.command_whitelist).await
     }
 }
 
@@ -158,7 +181,12 @@ impl ToolDispatcher {
 // 内部函数
 // ---------------------------------------------------------------------------
 
-async fn execute_tool_call(registry: &ToolRegistry, call: ToolCall) -> ToolResult {
+async fn execute_tool_call(
+    registry: &ToolRegistry,
+    call: ToolCall,
+    approval: &crate::core::ApprovalConfig,
+    command_whitelist: &[String],
+) -> ToolResult {
     let start = Instant::now();
     let name = call.name.clone();
     let call_id = call.id.clone();
@@ -170,12 +198,108 @@ async fn execute_tool_call(registry: &ToolRegistry, call: ToolCall) -> ToolResul
         }
     };
 
+    // 审批闸门（Approval Gate）：在真正执行前裁决；被拒则以工具错误回给模型
+    if let Some(deny_msg) = approval_gate(&call, approval, command_whitelist).await {
+        tracing::info!(
+            "approval: tool={} tier={:?} decision=deny",
+            call.name,
+            crate::tools::approval::risk_tier(&call.name)
+        );
+        return ToolResult::error(call_id, name.clone(), deny_msg);
+    }
+
     let result = tool.execute(call.arguments).await;
     let duration_ms = start.elapsed().as_millis() as u64;
 
     match result {
         Ok(output) => ToolResult::success(call_id, name, output, duration_ms),
         Err(e) => ToolResult::error(call_id, name, format!("{e}")),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 审批闸门（Approval Gate）
+// ---------------------------------------------------------------------------
+
+/// 闸门裁决：`Some(拒绝说明)` 表示拒绝本次调用；`None` 表示放行继续执行。
+///
+/// 顺序：
+/// 1. 无会话作用域（旧测试 / 单例路径）→ 放行（保持旧行为）
+/// 2. 只读档 → 放行（不询问）
+/// 3. 策略 `legacy` → 放行（旧路径，`check_command_security` 自己管白名单）
+/// 4. `[approval].allow_tools` 命中 → 放行
+/// 5. `run_command` 命中命令前缀白名单 → 放行（不询问）
+/// 6. 按策略决策：`auto` 放行 · `deny` 拒绝 · `ask` 交给 Approver（无审批通道 → 拒绝）
+async fn approval_gate(
+    call: &ToolCall,
+    cfg: &crate::core::ApprovalConfig,
+    command_whitelist: &[String],
+) -> Option<String> {
+    use crate::tools::approval::{ApprovalDecision, Decision, RiskTier, build_request, decide};
+
+    let Some(scope) = crate::core::current_scope() else {
+        return None;
+    };
+    let tier = crate::tools::approval::risk_tier(&call.name);
+    if tier == RiskTier::ReadOnly {
+        return None;
+    }
+
+    let decision = decide(tier, cfg, &scope.origin);
+    if decision == Decision::GateInactive {
+        return None;
+    }
+
+    // 显式放行名单（危险档也适用）
+    if cfg.allow_tools.iter().any(|t| t == &call.name) {
+        return None;
+    }
+
+    // run_command 的命令前缀白名单：命中即不询问
+    if call.name == "run_command" {
+        if let Some(cmd) = call.arguments.get("command").and_then(|v| v.as_str()) {
+            if !command_whitelist.is_empty()
+                && crate::tools::builtin::command_allowed_by_whitelist(cmd, command_whitelist)
+            {
+                return None;
+            }
+        }
+    }
+
+    match decision {
+        Decision::Allow => None,
+        Decision::Deny => Some(format!(
+            "⛔ 审批策略拒绝了此操作（工具 {}，{}档）。如需执行请在配置 [approval] 中调整策略或加入 allow_tools。",
+            call.name,
+            tier.label()
+        )),
+        Decision::Ask => match scope.approver.clone() {
+            None => Some(format!(
+                "⛔ 工具 {}（{}档）需要人工审批，但当前来源（{}）没有审批通道，已默认拒绝。",
+                call.name,
+                tier.label(),
+                scope.origin
+            )),
+            Some(approver) => {
+                let req = build_request(&call.name, tier, &call.arguments);
+                let tool_name = req.tool.clone();
+                let decision = approver.approve(req).await;
+                tracing::info!(
+                    "approval: tool={} tier={:?} origin={} decision={:?}",
+                    tool_name,
+                    tier,
+                    scope.origin,
+                    decision
+                );
+                match decision {
+                    ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways => None,
+                    ApprovalDecision::Deny => {
+                        Some("用户拒绝了此操作；请换一种方式或先与用户确认意图".to_string())
+                    }
+                }
+            }
+        },
+        Decision::GateInactive => None,
     }
 }
 
@@ -420,6 +544,9 @@ mod tests {
             Arc::new(crate::core::SessionScope {
                 workspace: dir.to_string_lossy().replace('\\', "/"),
                 context: Arc::clone(&ctx),
+                origin: "tui".to_string(),
+                approver: None,
+                approval_gate_active: false,
             })
         };
         let make_calls = || {
@@ -453,5 +580,201 @@ mod tests {
             "会话 B 读到了错误工作区: {}",
             rb[0].output
         );
+    }
+
+    // ---- Approval Gate 测试 ----
+
+    use crate::core::{ApprovalConfig, ApprovalMode};
+    use crate::tools::approval::{ApprovalDecision, ApprovalRequest, Approver, RiskTier};
+    use async_trait::async_trait;
+
+    struct FixedApprover(ApprovalDecision);
+    #[async_trait]
+    impl Approver for FixedApprover {
+        async fn approve(&self, _req: ApprovalRequest) -> ApprovalDecision {
+            self.0
+        }
+    }
+
+    fn ask_cfg() -> ApprovalConfig {
+        let mut cfg = ApprovalConfig::default();
+        cfg.mode = ApprovalMode::Ask;
+        cfg
+    }
+
+    fn scope_with(dir: &std::path::Path, approver: Option<Arc<dyn Approver>>) -> Arc<crate::core::SessionScope> {
+        Arc::new(crate::core::SessionScope {
+            workspace: dir.to_string_lossy().replace('\\', "/"),
+            context: Arc::new(std::sync::Mutex::new(crate::core::Context::new("approval test"))),
+            origin: "tui".to_string(),
+            approver,
+            approval_gate_active: true,
+        })
+    }
+
+    #[tokio::test]
+    async fn test_gate_deny_blocks_write() {
+        let base = tempdir_in_workspace();
+        let dir = tempfile::tempdir_in(base.path()).unwrap();
+        let reg = builtin_registry(&Config::default());
+        let dispatcher = ToolDispatcher::new(reg)
+            .with_approval(ask_cfg(), vec![]);
+        let scope = scope_with(dir.path(), Some(Arc::new(FixedApprover(ApprovalDecision::Deny))));
+
+        let call = make_call(
+            "write_file",
+            json!({"path": "gate-deny.txt", "content": "should not be written"}),
+        );
+        let results = crate::core::with_session_scope(scope, dispatcher.dispatch(vec![call])).await;
+
+        assert_eq!(results.len(), 1);
+        assert!(!results[0].success, "被拒的调用不应成功");
+        assert!(results[0].output.contains("拒绝"), "拒绝文案应回给模型: {}", results[0].output);
+        assert!(
+            !dir.path().join("gate-deny.txt").exists(),
+            "被拒后文件不应落盘"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_gate_allow_once_executes_write() {
+        let base = tempdir_in_workspace();
+        let dir = tempfile::tempdir_in(base.path()).unwrap();
+        let reg = builtin_registry(&Config::default());
+        let dispatcher = ToolDispatcher::new(reg).with_approval(ask_cfg(), vec![]);
+        let scope = scope_with(
+            dir.path(),
+            Some(Arc::new(FixedApprover(ApprovalDecision::AllowOnce))),
+        );
+
+        let call = make_call(
+            "write_file",
+            json!({"path": "gate-allow.txt", "content": "written"}),
+        );
+        let results = crate::core::with_session_scope(scope, dispatcher.dispatch(vec![call])).await;
+
+        assert!(results[0].success, "允许后应成功: {}", results[0].output);
+        assert!(dir.path().join("gate-allow.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn test_gate_readonly_never_asks() {
+        let base = tempdir_in_workspace();
+        let dir = tempfile::tempdir_in(base.path()).unwrap();
+        tokio::fs::write(dir.path().join("r.txt"), "readonly-ok")
+            .await
+            .unwrap();
+        let reg = builtin_registry(&Config::default());
+        let dispatcher = ToolDispatcher::new(reg).with_approval(ask_cfg(), vec![]);
+        // 审批器恒拒绝 —— 只读工具若被问到就会失败
+        let scope = scope_with(dir.path(), Some(Arc::new(FixedApprover(ApprovalDecision::Deny))));
+
+        let call = make_call("read_file", json!({"path": "r.txt"}));
+        let results = crate::core::with_session_scope(scope, dispatcher.dispatch(vec![call])).await;
+
+        assert!(results[0].success, "只读工具不应询问: {}", results[0].output);
+        assert!(results[0].output.contains("readonly-ok"));
+    }
+
+    #[tokio::test]
+    async fn test_gate_ask_without_approver_denies() {
+        let base = tempdir_in_workspace();
+        let dir = tempfile::tempdir_in(base.path()).unwrap();
+        let reg = builtin_registry(&Config::default());
+        let dispatcher = ToolDispatcher::new(reg).with_approval(ask_cfg(), vec![]);
+        // 无审批通道（如渠道来源）
+        let scope = scope_with(dir.path(), None);
+
+        let call = make_call(
+            "write_file",
+            json!({"path": "gate-nochan.txt", "content": "nope"}),
+        );
+        let results = crate::core::with_session_scope(scope, dispatcher.dispatch(vec![call])).await;
+
+        assert!(!results[0].success);
+        assert!(
+            results[0].output.contains("没有审批通道"),
+            "应提示无审批通道: {}",
+            results[0].output
+        );
+        assert!(!dir.path().join("gate-nochan.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn test_gate_legacy_skips_gate() {
+        let base = tempdir_in_workspace();
+        let dir = tempfile::tempdir_in(base.path()).unwrap();
+        let reg = builtin_registry(&Config::default());
+        // 默认 ApprovalConfig = legacy：不接受任何审批询问，直接按旧行为
+        let dispatcher = ToolDispatcher::new(reg);
+        let scope = scope_with(dir.path(), Some(Arc::new(FixedApprover(ApprovalDecision::Deny))));
+
+        let call = make_call(
+            "write_file",
+            json!({"path": "gate-legacy.txt", "content": "legacy"}),
+        );
+        let results = crate::core::with_session_scope(scope, dispatcher.dispatch(vec![call])).await;
+
+        assert!(results[0].success, "legacy 下闸门不应生效: {}", results[0].output);
+    }
+
+    #[tokio::test]
+    async fn test_gate_allow_tools_bypasses_ask() {
+        let base = tempdir_in_workspace();
+        let dir = tempfile::tempdir_in(base.path()).unwrap();
+        let reg = builtin_registry(&Config::default());
+        let mut cfg = ask_cfg();
+        cfg.allow_tools = vec!["write_file".to_string()];
+        let dispatcher = ToolDispatcher::new(reg).with_approval(cfg, vec![]);
+        // 审批器恒拒绝 —— allow_tools 命中就不该走到它
+        let scope = scope_with(dir.path(), Some(Arc::new(FixedApprover(ApprovalDecision::Deny))));
+
+        let call = make_call(
+            "write_file",
+            json!({"path": "gate-allowed.txt", "content": "allowed"}),
+        );
+        let results = crate::core::with_session_scope(scope, dispatcher.dispatch(vec![call])).await;
+
+        assert!(results[0].success, "allow_tools 命中应放行: {}", results[0].output);
+        assert!(dir.path().join("gate-allowed.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn test_gate_deny_mode_rejects_even_with_approver() {
+        let base = tempdir_in_workspace();
+        let dir = tempfile::tempdir_in(base.path()).unwrap();
+        let reg = builtin_registry(&Config::default());
+        let mut cfg = ApprovalConfig::default();
+        cfg.mode = ApprovalMode::Deny;
+        let dispatcher = ToolDispatcher::new(reg).with_approval(cfg, vec![]);
+        let scope = scope_with(
+            dir.path(),
+            Some(Arc::new(FixedApprover(ApprovalDecision::AllowOnce))),
+        );
+
+        let call = make_call(
+            "write_file",
+            json!({"path": "gate-deny-mode.txt", "content": "no"}),
+        );
+        let results = crate::core::with_session_scope(scope, dispatcher.dispatch(vec![call])).await;
+
+        assert!(!results[0].success, "deny 模式应拒绝");
+        assert!(results[0].output.contains("审批策略拒绝"), "{}", results[0].output);
+    }
+
+    /// 未知工具名（MCP / Wasm 插件）按 Exec 兜底：ask 模式下会询问
+    #[tokio::test]
+    async fn test_gate_unknown_tool_ask_denies() {
+        let base = tempdir_in_workspace();
+        let dir = tempfile::tempdir_in(base.path()).unwrap();
+        let reg = builtin_registry(&Config::default());
+        let dispatcher = ToolDispatcher::new(reg).with_approval(ask_cfg(), vec![]);
+        let scope = scope_with(dir.path(), Some(Arc::new(FixedApprover(ApprovalDecision::Deny))));
+
+        // 不存在的工具名：校验仍返回「未知工具」；先确认 risk_tier 兜底为 Exec
+        assert_eq!(crate::tools::approval::risk_tier("mcp__x__y"), RiskTier::Exec);
+        let call = make_call("mcp__x__y", json!({}));
+        let results = crate::core::with_session_scope(scope, dispatcher.dispatch(vec![call])).await;
+        assert!(!results[0].success);
     }
 }

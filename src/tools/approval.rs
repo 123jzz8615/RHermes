@@ -1,0 +1,503 @@
+//! 工具审批闸门（Approval Gate）
+//!
+//! 把「工具调用是否放行」从硬拦截升级为按风险分级 + 按来源策略的闸门：
+//!
+//! - 风险分级：[`RiskTier`]（只读 / 写入 / 执行 / 联网），内置工具走显式分级表，
+//!   未知工具（`mcp__*`、Wasm 插件工具）保守按 [`RiskTier::Exec`] 处理。
+//! - 策略：[`ApprovalMode`]（`legacy` / `ask` / `auto` / `deny`），可按来源
+//!   （session key 前缀：`tui` / `telegram` / `wechat` / `wecom` / `qq` / `acp`）覆盖。
+//! - 交互：[`Approver`] trait。TUI 来源走 [`TuiApprover`]（弹窗 + oneshot 回包），
+//!   其他来源没有交互通道 → 闸门默认拒绝。
+//!
+//! 闸门位置：`ToolDispatcher` 的 `execute_tool_call`（串行与并行都经过的唯一出口）。
+//! 硬性拦截（危险命令模式 / shell 元字符 / 受保护文件）仍在 `check_command_security`
+//! 里先行执行，**不可被审批绕过**。
+
+use std::collections::HashSet;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::api::ApiEvent;
+
+// ---------------------------------------------------------------------------
+// 风险分级
+// ---------------------------------------------------------------------------
+
+/// 工具风险档（只读 < 写 < 执行 / 联网）
+///
+/// 联网与执行并列：两者都可能产生外部副作用，只是形态不同。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskTier {
+    /// 只读本地：不询问
+    ReadOnly,
+    /// 写本地文件 / 改自身状态（技能、记忆、知识库）
+    Write,
+    /// 执行命令 / 跑技能 / 子任务委派
+    Exec,
+    /// 联网访问
+    Network,
+}
+
+impl RiskTier {
+    /// 展示用中文名（TUI 弹窗 / 错误文案）
+    pub fn label(self) -> &'static str {
+        match self {
+            RiskTier::ReadOnly => "只读",
+            RiskTier::Write => "写入",
+            RiskTier::Exec => "执行",
+            RiskTier::Network => "联网",
+        }
+    }
+}
+
+/// 内置工具的分级表（`None` = 不是已知内置工具，由 [`risk_tier`] 按 Exec 兜底）。
+///
+/// 新增内置工具时，`risk_tier_covers_all_builtin_tools` 单测会失败提醒补分级。
+pub fn builtin_tier(tool: &str) -> Option<RiskTier> {
+    match tool {
+        // ── 只读本地 ──
+        "read_file"
+        | "search_content"
+        | "glob"
+        | "get_current_time"
+        | "read_pdf"
+        | "read_excel"
+        | "read_docx"
+        | "read_pptx"
+        | "parse_document"
+        | "screenshot_document"
+        | "check_document_complexity"
+        | "skill_list"
+        | "skill_search"
+        | "kb_graph"
+        | "kb_quiz"
+        | "kb_list"
+        | "kb_stats"
+        // 上下文折叠工具：只动内存账本、可 decompress 还原，无外部副作用
+        | "compress"
+        | "decompress"
+        | "search_context"
+        | "bcp_status" => Some(RiskTier::ReadOnly),
+
+        // ── 写本地 / 改自身状态 ──
+        "write_file"
+        | "write_excel"
+        | "write_docx"
+        | "write_pptx"
+        | "memory"
+        | "skill_create"
+        | "skill_patch"
+        | "skill_manage"
+        | "kb_create"
+        | "kb_append"
+        | "kb_learn"
+        | "kb_reset" => Some(RiskTier::Write),
+
+        // ── 联网 ──
+        "web_search" | "web_fetch" => Some(RiskTier::Network),
+
+        // ── 执行 / 委派 ──
+        "run_command" | "run_skill" | "delegate_task" => Some(RiskTier::Exec),
+
+        _ => None,
+    }
+}
+
+/// 工具 → 风险档；未知工具（`mcp__*`、Wasm 插件工具）按 [`RiskTier::Exec`] 兜底。
+pub fn risk_tier(tool: &str) -> RiskTier {
+    builtin_tier(tool).unwrap_or(RiskTier::Exec)
+}
+
+// ---------------------------------------------------------------------------
+// 决策（纯函数）
+// ---------------------------------------------------------------------------
+
+/// 闸门决策
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    /// 直接放行
+    Allow,
+    /// 交给 [`Approver`] 询问
+    Ask,
+    /// 直接拒绝
+    Deny,
+    /// 闸门未启用（`legacy`）：走旧路径，不改变现有行为
+    GateInactive,
+}
+
+/// 用户/审批器对一次询问的答复
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    /// 允许这一次
+    AllowOnce,
+    /// 本会话内该工具始终允许
+    AllowAlways,
+    /// 拒绝
+    Deny,
+}
+
+/// 纯函数：按风险档 + 来源策略给出闸门决策。
+///
+/// - 只读档恒放行（不询问）
+/// - 其余档按 `cfg.mode_for(origin)`：`legacy` → 闸门不生效；`auto` → 放行；
+///   `deny` → 拒绝；`ask` → 询问
+pub fn decide(tier: RiskTier, cfg: &crate::core::ApprovalConfig, origin: &str) -> Decision {
+    if tier == RiskTier::ReadOnly {
+        return Decision::Allow;
+    }
+    match cfg.mode_for(origin) {
+        crate::core::ApprovalMode::Legacy => Decision::GateInactive,
+        crate::core::ApprovalMode::Auto => Decision::Allow,
+        crate::core::ApprovalMode::Deny => Decision::Deny,
+        crate::core::ApprovalMode::Ask => Decision::Ask,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 审批请求
+// ---------------------------------------------------------------------------
+
+/// 给审批器的一次请求
+#[derive(Debug, Clone)]
+pub struct ApprovalRequest {
+    /// 工具名
+    pub tool: String,
+    /// 风险档
+    pub tier: RiskTier,
+    /// 给用户看的一行摘要（命令原文 / 文件路径 / URL；兜底为参数 JSON 截断）
+    pub summary: String,
+}
+
+/// 从工具参数里提取给用户看的摘要（截 120 字符）
+pub fn summarize_args(tool: &str, args: &Value) -> String {
+    // run_command / write_file 等优先展示最能说明意图的字段
+    let keys: &[&str] = if tool == "run_command" {
+        &["command"]
+    } else if tool.starts_with("write_") {
+        &["path", "file_path", "file", "output_path"]
+    } else if tool.starts_with("web_") {
+        &["url", "query"]
+    } else {
+        &["path", "file_path", "url", "query", "topic", "name", "task", "prompt"]
+    };
+    for key in keys {
+        if let Some(s) = args.get(*key).and_then(|v| v.as_str()) {
+            return truncate_chars(s, 120);
+        }
+    }
+    truncate_chars(&args.to_string(), 120)
+}
+
+/// 构造审批请求
+pub fn build_request(tool: &str, tier: RiskTier, args: &Value) -> ApprovalRequest {
+    ApprovalRequest {
+        tool: tool.to_string(),
+        tier,
+        summary: summarize_args(tool, args),
+    }
+}
+
+/// 按字符截断（避免切坏 UTF-8）
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max).collect();
+        out.push('…');
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Approver trait
+// ---------------------------------------------------------------------------
+
+/// 审批器：闸门决定 `Ask` 时由它完成一次询问
+#[async_trait]
+pub trait Approver: Send + Sync {
+    async fn approve(&self, req: ApprovalRequest) -> ApprovalDecision;
+}
+
+// ---------------------------------------------------------------------------
+// TuiApprover
+// ---------------------------------------------------------------------------
+
+/// TUI 审批器：经 `ApiEvent::ApprovalRequest` 弹窗询问，等 `oneshot` 回包。
+///
+/// - 内部用 `ask_lock` 串行化询问：并行批次同时来多个 `Ask` 时一次只弹一个
+/// - `allowed` 记 `AllowAlways` 的工具（会话级、按工具名）
+/// - `timeout_secs == 0` 表示不超时；超时 / 回包通道断开一律按拒绝
+pub struct TuiApprover {
+    event_tx: tokio::sync::mpsc::UnboundedSender<ApiEvent>,
+    timeout_secs: u64,
+    allowed: Mutex<HashSet<String>>,
+    ask_lock: tokio::sync::Mutex<()>,
+}
+
+impl TuiApprover {
+    pub fn new(
+        event_tx: tokio::sync::mpsc::UnboundedSender<ApiEvent>,
+        timeout_secs: u64,
+    ) -> Self {
+        Self {
+            event_tx,
+            timeout_secs,
+            allowed: Mutex::new(HashSet::new()),
+            ask_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    fn is_allowed(&self, tool: &str) -> bool {
+        self.allowed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(tool)
+    }
+
+    fn remember_allowed(&self, tool: &str) {
+        self.allowed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(tool.to_string());
+    }
+}
+
+#[async_trait]
+impl Approver for TuiApprover {
+    async fn approve(&self, req: ApprovalRequest) -> ApprovalDecision {
+        if self.is_allowed(&req.tool) {
+            return ApprovalDecision::AllowOnce;
+        }
+        // 串行化：拿到锁后再查一次（等锁期间别的询问可能已记下 allow_always）
+        let _guard = self.ask_lock.lock().await;
+        if self.is_allowed(&req.tool) {
+            return ApprovalDecision::AllowOnce;
+        }
+
+        let (respond, rx) = tokio::sync::oneshot::channel();
+        let tool = req.tool.clone();
+        if self
+            .event_tx
+            .send(ApiEvent::ApprovalRequest {
+                tool: req.tool,
+                tier: req.tier,
+                summary: req.summary,
+                respond,
+            })
+            .is_err()
+        {
+            // TUI 事件通道已断（界面已退出等）：按拒绝处理
+            return ApprovalDecision::Deny;
+        }
+
+        let decision = if self.timeout_secs == 0 {
+            match rx.await {
+                Ok(d) => d,
+                Err(_) => ApprovalDecision::Deny,
+            }
+        } else {
+            match tokio::time::timeout(Duration::from_secs(self.timeout_secs), rx).await {
+                Ok(Ok(d)) => d,
+                // 超时 / 回包通道被丢弃（用户取消、弹窗被清）→ 拒绝
+                _ => ApprovalDecision::Deny,
+            }
+        };
+
+        if decision == ApprovalDecision::AllowAlways {
+            self.remember_allowed(&tool);
+        }
+        decision
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 测试
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{ApprovalConfig, ApprovalMode, Config};
+
+    fn cfg(mode: ApprovalMode, origins: &[(&str, ApprovalMode)]) -> ApprovalConfig {
+        let mut c = ApprovalConfig::default();
+        c.mode = mode;
+        for (k, v) in origins {
+            c.origins.insert((*k).to_string(), *v);
+        }
+        c
+    }
+
+    #[test]
+    fn test_readonly_always_allowed() {
+        for mode in [
+            ApprovalMode::Legacy,
+            ApprovalMode::Ask,
+            ApprovalMode::Auto,
+            ApprovalMode::Deny,
+        ] {
+            let c = cfg(mode, &[]);
+            assert_eq!(
+                decide(RiskTier::ReadOnly, &c, "tui"),
+                Decision::Allow,
+                "只读档在 {mode:?} 下也恒放行"
+            );
+        }
+    }
+
+    #[test]
+    fn test_decide_matrix() {
+        // 非只读档 × 4 种 mode
+        for tier in [RiskTier::Write, RiskTier::Exec, RiskTier::Network] {
+            assert_eq!(
+                decide(tier, &cfg(ApprovalMode::Legacy, &[]), "tui"),
+                Decision::GateInactive
+            );
+            assert_eq!(
+                decide(tier, &cfg(ApprovalMode::Auto, &[]), "tui"),
+                Decision::Allow
+            );
+            assert_eq!(
+                decide(tier, &cfg(ApprovalMode::Deny, &[]), "tui"),
+                Decision::Deny
+            );
+            assert_eq!(
+                decide(tier, &cfg(ApprovalMode::Ask, &[]), "tui"),
+                Decision::Ask
+            );
+        }
+    }
+
+    #[test]
+    fn test_mode_for_origin_override() {
+        let c = cfg(
+            ApprovalMode::Legacy,
+            &[("tui", ApprovalMode::Ask), ("wechat", ApprovalMode::Deny)],
+        );
+        // 指定来源用覆盖值
+        assert_eq!(decide(RiskTier::Exec, &c, "tui"), Decision::Ask);
+        assert_eq!(decide(RiskTier::Exec, &c, "wechat"), Decision::Deny);
+        // 未列出来源回落全局 mode=legacy
+        assert_eq!(decide(RiskTier::Exec, &c, "qq"), Decision::GateInactive);
+    }
+
+    #[test]
+    fn test_builtin_tier_explicit_for_every_builtin_tool() {
+        let reg = crate::tools::builtin_registry(&Config::default());
+        let names = reg.all_names();
+        assert!(!names.is_empty());
+        for name in &names {
+            assert!(
+                builtin_tier(name).is_some(),
+                "内置工具 {name} 未在 builtin_tier 分级表中（会落入 Exec 兜底），请补分级"
+            );
+        }
+    }
+
+    #[test]
+    fn test_unknown_tool_falls_back_to_exec() {
+        assert_eq!(risk_tier("mcp__srv__do_thing"), RiskTier::Exec);
+        assert_eq!(risk_tier("some_wasm_plugin_tool"), RiskTier::Exec);
+        assert_eq!(risk_tier("run_command"), RiskTier::Exec);
+        assert_eq!(risk_tier("read_file"), RiskTier::ReadOnly);
+        assert_eq!(risk_tier("write_file"), RiskTier::Write);
+        assert_eq!(risk_tier("web_fetch"), RiskTier::Network);
+    }
+
+    #[test]
+    fn test_summarize_prefers_intent_fields() {
+        let v = serde_json::json!({"command": "cargo test --all"});
+        assert_eq!(summarize_args("run_command", &v), "cargo test --all");
+
+        let v = serde_json::json!({"path": "src/main.rs", "content": "x".repeat(500)});
+        assert_eq!(summarize_args("write_file", &v), "src/main.rs");
+
+        // 超长截断（按字符，不切坏 UTF-8）
+        let v = serde_json::json!({"command": "命".repeat(300)});
+        let s = summarize_args("run_command", &v);
+        assert_eq!(s.chars().count(), 121);
+        assert!(s.ends_with('…'));
+
+        // 无已知字段 → 参数 JSON 兜底
+        let v = serde_json::json!({"foo": "bar"});
+        assert!(summarize_args("whatever", &v).contains("bar"));
+    }
+
+    #[tokio::test]
+    async fn test_tui_approver_allow_once() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ApiEvent>();
+        let approver = std::sync::Arc::new(TuiApprover::new(tx, 5));
+        let a = approver.clone();
+        let task = tokio::spawn(async move {
+            a.approve(build_request("run_command", RiskTier::Exec, &serde_json::json!({"command": "ls"})))
+                .await
+        });
+        // 收到审批请求事件并回包 AllowOnce
+        let ev = rx.recv().await.expect("应收到审批事件");
+        match ev {
+            ApiEvent::ApprovalRequest { tool, respond, .. } => {
+                assert_eq!(tool, "run_command");
+                let _ = respond.send(ApprovalDecision::AllowOnce);
+            }
+            other => panic!("预期 ApprovalRequest，得到 {other:?}"),
+        }
+        assert_eq!(task.await.unwrap(), ApprovalDecision::AllowOnce);
+    }
+
+    #[tokio::test]
+    async fn test_tui_approver_allow_always_remembers() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ApiEvent>();
+        let approver = std::sync::Arc::new(TuiApprover::new(tx, 5));
+        let req = || build_request("write_file", RiskTier::Write, &serde_json::json!({"path": "a.txt"}));
+        let a = approver.clone();
+        let t1 = tokio::spawn(async move { a.approve(req()).await });
+        let ev = rx.recv().await.expect("应收到审批事件");
+        if let ApiEvent::ApprovalRequest { respond, .. } = ev {
+            let _ = respond.send(ApprovalDecision::AllowAlways);
+        }
+        assert_eq!(t1.await.unwrap(), ApprovalDecision::AllowAlways);
+
+        // 第二次同工具：直接放行，不再发事件
+        let d2 = approver
+            .approve(req())
+            .await;
+        assert_eq!(d2, ApprovalDecision::AllowOnce);
+        assert!(rx.try_recv().is_err(), "allow_always 后不应再发审批事件");
+    }
+
+    #[tokio::test]
+    async fn test_tui_approver_timeout_denies() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ApiEvent>();
+        let approver = TuiApprover::new(tx, 1);
+        let approver = std::sync::Arc::new(approver);
+        let a = approver.clone();
+        let t = tokio::spawn(async move {
+            a.approve(build_request("run_command", RiskTier::Exec, &serde_json::json!({"command": "ls"})))
+                .await
+        });
+        // 收到事件但不回包 → 超时按拒绝
+        let ev = rx.recv().await.expect("应收到审批事件");
+        assert!(matches!(ev, ApiEvent::ApprovalRequest { .. }));
+        assert_eq!(t.await.unwrap(), ApprovalDecision::Deny);
+    }
+
+    #[tokio::test]
+    async fn test_tui_approver_closed_channel_denies() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<ApiEvent>();
+        drop(rx);
+        let approver = TuiApprover::new(tx, 5);
+        let d = approver
+            .approve(ApprovalRequest {
+                tool: "run_command".into(),
+                tier: RiskTier::Exec,
+                summary: "ls".into(),
+            })
+            .await;
+        assert_eq!(d, ApprovalDecision::Deny);
+    }
+}

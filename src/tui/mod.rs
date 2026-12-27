@@ -36,8 +36,8 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
     widgets::{
-        Block, BorderType, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
-        Wrap,
+        Block, BorderType, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation,
+        ScrollbarState, Wrap,
     },
 };
 use tokio::sync::mpsc;
@@ -329,6 +329,8 @@ pub struct App {
     selection_kind: SelectionKind,
     /// 打开主题弹窗前的话题（Esc 回滚用）
     theme_before_popup: Option<Theme>,
+    /// Approval Gate：待处理的工具审批弹窗（Some 时 input_mode 应为 Approval）
+    pending_approval: Option<PendingApproval>,
 
     // ---- 渲染缓存（P2b：避免每帧重复解析 Markdown / 重复计算行数） ----
     /// 消息渲染缓存：key = 消息内容指纹 + 宽度
@@ -348,6 +350,20 @@ pub enum InputMode {
     Selection,
     /// P4：完整会话记录弹窗（Ctrl+T 打开，Esc 关闭）
     Transcript,
+    /// Approval Gate：工具审批弹窗（y 允许一次 · a 本次会话始终允许 · n/Esc 拒绝）
+    Approval,
+}
+
+/// 待处理的工具审批弹窗（TuiApprover 经 `ApiEvent::ApprovalRequest` 发来）
+pub(crate) struct PendingApproval {
+    /// 工具名
+    tool: String,
+    /// 风险档
+    tier: crate::tools::approval::RiskTier,
+    /// 给用户看的一行摘要
+    summary: String,
+    /// 回包通道（用户按键后回传决定；None = 已处理）
+    respond: Option<tokio::sync::oneshot::Sender<crate::tools::approval::ApprovalDecision>>,
 }
 
 /// 选择弹窗的业务语义：同一套 UI，确认/取消的收尾动作不同
@@ -357,6 +373,26 @@ pub enum SelectionKind {
     Provider,
     /// `/theme` 主题选择（Enter 落盘并保留，Esc 回滚预览）
     Theme,
+}
+
+/// 按终端显示宽度截断文本（CJK 双宽），超长时以 `…` 结尾
+fn fit_display_width(s: &str, max: usize) -> String {
+    use unicode_width::UnicodeWidthChar;
+    if max == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut w = 0usize;
+    for ch in s.chars() {
+        let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if w + cw > max.saturating_sub(1) {
+            out.push('…');
+            return out;
+        }
+        out.push(ch);
+        w += cw;
+    }
+    out
 }
 
 impl App {
@@ -466,6 +502,7 @@ impl App {
             theme_dir: PathBuf::new(),
             selection_kind: SelectionKind::Provider,
             theme_before_popup: None,
+            pending_approval: None,
             render_cache: crate::tui::render_cache::RenderCache::default(),
         };
         app.stats.mode = mode.to_string();
@@ -925,7 +962,8 @@ impl App {
 
     fn handle_api_events(&mut self) {
         // 检测请求停滞：超过 20 秒无响应则提示
-        if self.running && !self.stall_warned {
+        // （审批弹窗等待用户输入期间不算停滞）
+        if self.running && self.pending_approval.is_none() && !self.stall_warned {
             if let Some(start) = self.response_start {
                 let elapsed = start.elapsed();
                 if elapsed > Duration::from_secs(20) {
@@ -1004,6 +1042,8 @@ impl App {
                     }
                     self.streaming_buffer.clear();
                     self.running = false;
+                    // 本轮已结束：残留的审批弹窗（如已超时/已取消）一并清掉
+                    self.clear_pending_approval();
                     if !self.user_scrolled {
                         self.scroll_offset = 0;
                     }
@@ -1103,6 +1143,22 @@ impl App {
                         self.scroll_offset = 0;
                     }
                 }
+                ApiEvent::ApprovalRequest {
+                    tool,
+                    tier,
+                    summary,
+                    respond,
+                } => {
+                    // Approval Gate：弹窗接管输入；y 允许一次 · a 本次会话始终允许 · n/Esc 拒绝
+                    self.pending_approval = Some(PendingApproval {
+                        tool,
+                        tier,
+                        summary,
+                        respond: Some(respond),
+                    });
+                    self.input_mode = InputMode::Approval;
+                    self.running = true;
+                }
                 ApiEvent::Error(err) => {
                     if let Some(ref d) = self.debug {
                         if let Ok(mut dbg) = d.lock() {
@@ -1114,6 +1170,8 @@ impl App {
                     self.streaming_buffer.clear();
                     self.thinking_buffer.clear();
                     self.running = false;
+                    // 本轮已结束：残留的审批弹窗（如已超时）一并清掉
+                    self.clear_pending_approval();
                 }
             }
         }
@@ -2280,6 +2338,68 @@ impl App {
             InputMode::Normal | InputMode::Palette => self.handle_key_normal(key),
             InputMode::Selection => self.handle_key_selection(key),
             InputMode::Transcript => self.handle_key_transcript(key),
+            InputMode::Approval => self.handle_key_approval(key),
+        }
+    }
+
+    /// Approval 模式按键处理（Approval Gate 弹窗接管）：
+    /// `y` / Enter → 允许一次 · `a` → 本次会话始终允许 · `n` / Esc → 拒绝 · 其余键忽略。
+    /// 弹窗意外缺失时回 Normal 防死锁。
+    fn handle_key_approval(&mut self, key: KeyEvent) {
+        if self.pending_approval.is_none() {
+            self.input_mode = InputMode::Normal;
+            return;
+        }
+        // Ctrl+C：与 Normal 模式语义一致——取消本轮（审批按拒绝回包）
+        if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
+            self.resolve_pending_approval(crate::tools::approval::ApprovalDecision::Deny);
+            if self.running {
+                if let Some(signal) = &self.cancel_signal {
+                    signal.cancel();
+                }
+                self.cancelled_turn = true;
+                self.running = false;
+                self.running_hint_shown = false;
+                self.response_start = None;
+                self.messages
+                    .retain(|m| !(m.role == Role::System && m.content.starts_with("⏳")));
+                self.messages.push(Message::system("⏹ 已取消本轮"));
+            }
+            return;
+        }
+        let decision = match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                Some(crate::tools::approval::ApprovalDecision::AllowOnce)
+            }
+            KeyCode::Char('a') | KeyCode::Char('A') => {
+                Some(crate::tools::approval::ApprovalDecision::AllowAlways)
+            }
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                Some(crate::tools::approval::ApprovalDecision::Deny)
+            }
+            _ => None,
+        };
+        if let Some(decision) = decision {
+            self.resolve_pending_approval(decision);
+        }
+    }
+
+    /// 回传审批决定并关闭弹窗（回包通道已断则静默忽略——例如已超时/已取消）
+    fn resolve_pending_approval(&mut self, decision: crate::tools::approval::ApprovalDecision) {
+        if let Some(pending) = self.pending_approval.take() {
+            if let Some(respond) = pending.respond {
+                let _ = respond.send(decision);
+            }
+        }
+        if self.input_mode == InputMode::Approval {
+            self.input_mode = InputMode::Normal;
+        }
+    }
+
+    /// 丢弃待处理审批弹窗（不回包；oneshot 关闭 → 闸门按拒绝处理）
+    fn clear_pending_approval(&mut self) {
+        if self.pending_approval.take().is_some() && self.input_mode == InputMode::Approval {
+            self.input_mode = InputMode::Normal;
         }
     }
 
@@ -2774,6 +2894,78 @@ impl App {
         if let Some(popup) = self.transcript.as_mut() {
             popup.render(frame, area, &self.theme);
         }
+        // Approval Gate：工具审批弹窗（压在最上层）
+        if let Some(pending) = &self.pending_approval {
+            Self::render_approval_popup(frame, chunks[4], &self.theme, pending);
+        }
+    }
+
+    /// Approval Gate：在 composer 上方居中渲染工具审批弹窗
+    ///
+    /// 内容三行：工具 + 档位 · 操作摘要 · 键位提示。
+    fn render_approval_popup(
+        frame: &mut Frame,
+        anchor: Rect,
+        theme: &Theme,
+        pending: &PendingApproval,
+    ) {
+        let width = anchor.width.min(64);
+        if width < 20 || anchor.y < 5 {
+            // 极端小窗口：放不下就不画（键盘仍可用：y/a/n 已绑定）
+            return;
+        }
+        let inner_w = width.saturating_sub(2) as usize;
+        let height = 5u16; // 上边框 + 3 行内容 + 下边框
+        let x = anchor.x + anchor.width.saturating_sub(width) / 2;
+        let y = anchor.y.saturating_sub(height);
+        let area = Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+
+        // 清背景，压在已有内容之上
+        frame.render_widget(Clear, area);
+        frame.render_widget(
+            Block::default().style(Style::default().bg(theme.c.panel_bg)),
+            area,
+        );
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme.c.warning))
+            .title(format!(" 工具审批 · {}档 ", pending.tier.label()));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+
+        // 摘要压平换行并按显示宽度截断（CJK 双宽）
+        let flat = pending.summary.replace(['\r', '\n'], " ");
+        let summary = fit_display_width(&flat, inner_w);
+        let lines = vec![
+            Line::from(vec![
+                Span::styled("工具 ", Style::default().fg(theme.c.dim)),
+                Span::styled(
+                    pending.tool.clone(),
+                    Style::default()
+                        .fg(theme.c.fg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            Line::from(vec![
+                Span::styled("内容 ", Style::default().fg(theme.c.dim)),
+                Span::styled(summary, Style::default().fg(theme.c.fg)),
+            ]),
+            Line::from(Span::styled(
+                " y 允许一次 · a 本次会话始终允许 · n 拒绝 ",
+                Style::default().fg(theme.c.dim),
+            )),
+        ];
+        frame.render_widget(Paragraph::new(lines), inner);
     }
 
     /// P4 底部快捷键 + Context 余量提示。

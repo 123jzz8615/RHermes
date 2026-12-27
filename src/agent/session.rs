@@ -103,6 +103,8 @@ pub struct SessionConfig {
     pub nudge_ratio: f64,
     /// D23 §2.6：硬兜底阈值比例（超过自动折叠最老可折叠范围）
     pub hard_ratio: f64,
+    /// 审批分级配置（Approval Gate）
+    pub approval: crate::core::ApprovalConfig,
 }
 
 impl SessionConfig {
@@ -120,6 +122,7 @@ impl SessionConfig {
             window_tokens: config.context.window_tokens,
             nudge_ratio: config.context.nudge_ratio,
             hard_ratio: config.context.hard_ratio,
+            approval: config.approval.clone(),
         }
     }
 }
@@ -161,6 +164,8 @@ pub struct AgentSession {
     last_tool_hint: Option<String>,
     /// 取消信号接收端（None = 不可取消；Router 创建会话时注入）
     cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    /// 审批器（None = 无交互审批通道；Router 按来源注入，见 `approval::Approver`）
+    approver: Option<Arc<dyn crate::tools::approval::Approver>>,
 }
 
 impl AgentSession {
@@ -227,6 +232,7 @@ impl AgentSession {
             last_nudge_round: None,
             last_tool_hint: None,
             cancel_rx: None,
+            approver: None,
         }
     }
 
@@ -300,10 +306,28 @@ impl AgentSession {
 
     /// 当前会话的 task-local 作用域（workspace + Context）
     fn session_scope(&self) -> Arc<crate::core::SessionScope> {
+        // 来源 = session key 前缀（Router 分配 `channel:chat_id`）
+        let origin = self
+            .session_id
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        // 闸门对该来源是否生效（非 legacy）：run_command 的硬检查据此跳过旧白名单分支
+        let approval_gate_active =
+            self.config.approval.mode_for(&origin) != crate::core::ApprovalMode::Legacy;
         Arc::new(crate::core::SessionScope {
             workspace: self.workspace.clone(),
             context: Arc::clone(&self.context),
+            origin,
+            approver: self.approver.clone(),
+            approval_gate_active,
         })
+    }
+
+    /// 注入审批器（Router 按来源构造：tui → TuiApprover；其余来源不注入）
+    pub fn attach_approver(&mut self, approver: Arc<dyn crate::tools::approval::Approver>) {
+        self.approver = Some(approver);
     }
 
     /// 知识库学习模式：当前激活的知识库名
@@ -641,6 +665,10 @@ impl AgentSession {
                     Ok(Some(crate::api::ApiEvent::ToolResult { .. })) => {
                         // transport 层不发 ToolResult（由 TuiSink 在工具执行完成后
                         // 直发 TUI）；此臂仅为 match 穷尽性服务
+                    }
+                    Ok(Some(crate::api::ApiEvent::ApprovalRequest { .. })) => {
+                        // 审批请求由 TuiApprover 经 tui_event_tx 直发 TUI（不经过
+                        // session 的流通道）；此臂仅为 match 穷尽性服务
                     }
                     Ok(Some(crate::api::ApiEvent::Done)) => break,
                     Ok(Some(crate::api::ApiEvent::Error(e))) => {
@@ -1819,6 +1847,7 @@ mod context_fold_tests {
             window_tokens,
             nudge_ratio,
             hard_ratio,
+            approval: Default::default(),
         };
         let session = AgentSession::new(
             session_id.to_string(),
@@ -2322,6 +2351,7 @@ mod cancel_tests {
             window_tokens: 128000,
             nudge_ratio: 0.6,
             hard_ratio: 0.9,
+            approval: Default::default(),
         };
         let session = AgentSession::new(
             "cancel-test".to_string(),

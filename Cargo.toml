@@ -71,3 +71,15 @@ winresource = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
+
+# 调试信息体积控制
+# dev 默认的 full debuginfo 在 Windows 上会为主程序 + 各测试二进制生成 0.5~0.8 GB/个 的 PDB
+# （一次全量链接约 2.7 GB，曾两次把系统盘撑满导致 LNK1318 链接失败）。
+# - 本 crate：line-tables-only —— 保留行号（backtrace 仍可定位到源码行），去掉变量/类型信息
+# - 依赖 crate：关闭调试信息 —— 进一步减少体积与链接时间
+# 需要完整调试信息时可用 CARGO_PROFILE_DEV_DEBUG=2 临时覆盖。
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

@@ -159,7 +159,7 @@ fn is_dangerous_command_chain(cmd: &str) -> Option<&'static str> {
 /// 白名单精确匹配：取首个词的命令名（去掉路径与扩展名）与白名单逐项比较
 ///
 /// 不使用前缀匹配 —— 否则白名单里的 `git` 会连带放行 `gitx` 等无关命令。
-fn command_allowed_by_whitelist(command: &str, allowed: &[String]) -> bool {
+pub(crate) fn command_allowed_by_whitelist(command: &str, allowed: &[String]) -> bool {
     let first_word = command.split_whitespace().next().unwrap_or("");
     let name = std::path::Path::new(first_word)
         .file_stem()
@@ -215,11 +215,12 @@ fn command_reads_protected_file(command: &str) -> Option<String> {
     None
 }
 
-/// run_command 统一安全检查（内置工具与 ACP 终端代理共用）
+/// run_command 硬性安全检查（不可被审批绕过）
 ///
-/// 顺序：危险模式 → 命令链/Shell 元字符 → 受保护文件引用 → 白名单。
-/// 返回 `Err(拦截文案)` 时调用方必须拒绝执行，文案直接回给模型。
-pub(crate) fn check_command_security(command: &str) -> Result<(), String> {
+/// 顺序：危险模式 → 命令链/Shell 元字符 → 受保护文件引用。
+/// Approval Gate 生效时（`SessionScope::approval_gate_active`），白名单由闸门先行裁决，
+/// 这里只剩这一部分；未启用闸门（legacy）时见 [`check_command_security`]。
+pub(crate) fn check_command_hard(command: &str) -> Result<(), String> {
     if let Some(pattern) = is_dangerous_command(command) {
         tracing::warn!("⛔ 拦截危险命令: 匹配 '{pattern}' → {command}");
         return Err(format!(
@@ -237,6 +238,15 @@ pub(crate) fn check_command_security(command: &str) -> Result<(), String> {
         tracing::warn!("⛔ 拦截受保护文件访问: {hit} → {command}");
         return Err("⛔ 安全策略: 不允许读取密钥文件".to_string());
     }
+    Ok(())
+}
+
+/// run_command 统一安全检查（内置工具与 ACP 终端代理共用）
+///
+/// 顺序：危险模式 → 命令链/Shell 元字符 → 受保护文件引用 → 白名单。
+/// 返回 `Err(拦截文案)` 时调用方必须拒绝执行，文案直接回给模型。
+pub(crate) fn check_command_security(command: &str) -> Result<(), String> {
+    check_command_hard(command)?;
     if let Some(cfg) = GLOBAL_CONFIG.get() {
         if !cfg.agent.command_allowed_prefixes.is_empty()
             && !command_allowed_by_whitelist(command, &cfg.agent.command_allowed_prefixes)
@@ -1393,7 +1403,17 @@ impl Tool for RunCommand {
         let command = get_string_arg(&args, "command")?;
 
         // 安全检查：危险模式 → 命令链/元字符 → 受保护文件 → 白名单
-        if let Err(msg) = check_command_security(&command) {
+        // Approval Gate 对当前会话生效时（非 legacy），白名单已由闸门先行裁决
+        // （命中→放行、未命中→询问/拒绝），此处只做不可绕过的硬性检查，
+        // 避免「用户点了允许却被旧白名单分支二次拦截」。
+        let gate_active = crate::core::current_scope()
+            .is_some_and(|s| s.approval_gate_active);
+        let verdict = if gate_active {
+            check_command_hard(&command)
+        } else {
+            check_command_security(&command)
+        };
+        if let Err(msg) = verdict {
             return Err(ToolError::ExecutionFailed(msg));
         }
 
@@ -4769,6 +4789,9 @@ mod tests {
             std::sync::Arc::new(SessionScope {
                 workspace: dir.to_string_lossy().replace('\\', "/"),
                 context: std::sync::Arc::clone(&ctx),
+                origin: "tui".to_string(),
+                approver: None,
+                approval_gate_active: false,
             })
         };
         let norm = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
@@ -4867,6 +4890,9 @@ mod tests {
         let scope = std::sync::Arc::new(SessionScope {
             workspace: ws_dir.path().to_string_lossy().replace('\\', "/"),
             context: ctx,
+            origin: "tui".to_string(),
+            approver: None,
+            approval_gate_active: false,
         });
 
         let sibling_file = sibling.join("secret.txt").to_string_lossy().to_string();
@@ -5077,6 +5103,9 @@ mod tests {
         let scope = Arc::new(crate::core::SessionScope {
             workspace: dir.to_string_lossy().replace('\\', "/"),
             context: Arc::new(std::sync::Mutex::new(crate::core::Context::new("test"))),
+            origin: "tui".to_string(),
+            approver: None,
+            approval_gate_active: false,
         });
         crate::core::with_session_scope(scope, fut).await
     }

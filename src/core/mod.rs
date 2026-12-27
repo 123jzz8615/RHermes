@@ -5,6 +5,8 @@
 pub use archive::archive_compression;
 pub use config::AgentConfig;
 pub use config::ApiConfig;
+pub use config::ApprovalConfig;
+pub use config::ApprovalMode;
 pub use config::ChannelsConfig;
 pub use config::Config;
 pub use config::ContextConfig;

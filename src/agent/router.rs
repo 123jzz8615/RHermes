@@ -392,6 +392,11 @@ impl SessionRouter {
                 session.attach_cancel(cancel.subscribe());
             }
 
+            // Approval Gate：按来源注入审批器（仅 tui + ask 模式需要交互弹窗）
+            if let Some(approver) = self.make_approver(&inbound.channel) {
+                session.attach_approver(approver);
+            }
+
             // volatile 层注入（时间/画像/项目上下文——TUI 本地会话有的，router 会话也要有）
             if !self.volatile_text.is_empty() {
                 session.append_volatile(&self.volatile_text);
@@ -806,7 +811,7 @@ impl SessionRouter {
         // 确保 session 存在（若首次消息就是 /learn，session 尚未创建，需要先建）
         if !self.sessions.contains_key(&key) {
             let sink = self.make_sink(&inbound.channel, &inbound.chat_id);
-            let session = AgentSession::new(
+            let mut session = AgentSession::new(
                 key.clone(),
                 self.system_prompt.clone(),
                 self.dispatcher.clone(),
@@ -817,6 +822,10 @@ impl SessionRouter {
                 self.config.clone(),
                 self.debug.clone(),
             );
+            // Approval Gate：按来源注入审批器（与主路径一致）
+            if let Some(approver) = self.make_approver(&inbound.channel) {
+                session.attach_approver(approver);
+            }
             self.sessions.insert(key.clone(), session);
         }
 
@@ -1204,6 +1213,25 @@ impl SessionRouter {
         }
     }
 
+    /// 按来源构造审批器（Approval Gate）
+    ///
+    /// - 仅 `ask` 模式 + `tui` 来源（且有事件通道）才注入 `TuiApprover`（弹窗交互）
+    /// - 其余来源不注入：闸门 `Ask` 时无审批通道 → 默认拒绝（见 dispatcher::approval_gate）
+    fn make_approver(&self, channel: &str) -> Option<Arc<dyn crate::tools::approval::Approver>> {
+        if self.config.approval.mode_for(channel) != crate::core::ApprovalMode::Ask {
+            return None;
+        }
+        match channel {
+            "tui" => self.tui_event_tx.clone().map(|tx| {
+                Arc::new(crate::tools::approval::TuiApprover::new(
+                    tx,
+                    self.config.approval.timeout_secs,
+                )) as Arc<dyn crate::tools::approval::Approver>
+            }),
+            _ => None,
+        }
+    }
+
     /// 获取会话数量
     pub fn session_count(&self) -> usize {
         self.sessions.len()
@@ -1402,6 +1430,7 @@ mod tests {
             window_tokens: 128000,
             nudge_ratio: 0.6,
             hard_ratio: 0.9,
+            approval: Default::default(),
         }
     }
 
@@ -1537,6 +1566,7 @@ mod tests {
             window_tokens: 128000,
             nudge_ratio: 0.6,
             hard_ratio: 0.9,
+            approval: Default::default(),
         };
 
         let mut router = SessionRouter::new(

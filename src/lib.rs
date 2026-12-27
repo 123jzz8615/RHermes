@@ -566,7 +566,8 @@ async fn run_code(resume: bool) {
             crate::tools::McpConnectReport::default(),
         )
     };
-    let dispatcher = ToolDispatcher::new(registry.clone());
+    let dispatcher = ToolDispatcher::new(registry.clone())
+        .with_approval(config.approval.clone(), config.agent.command_allowed_prefixes.clone());
 
     tracing::info!(
         "工具注册表已就绪 · {} 个工具 · {} 个可并行",

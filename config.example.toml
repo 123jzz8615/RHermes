@@ -45,3 +45,17 @@ enabled = false
 allowed_groups = []       # 群 openid 白名单（空=全部允许）
 allow_private_chat = true # 允许 C2C 私聊
 # sandbox = false         # 沙箱环境（调试用）
+
+# ── 审批分级（Approval Gate）──
+[approval]
+# 策略：legacy=不启用闸门（默认，行为同改造前）· ask=危险档询问 · auto=放行 · deny=拒绝
+mode = "legacy"
+# 不询问直接放行的工具名（即使属于危险档），如 ["run_command"]
+# allow_tools = []
+# 询问超时秒数（超时按拒绝处理；0 = 不超时）
+timeout_secs = 120
+
+# 按来源覆盖（来源 = session key 前缀：tui / acp / telegram / wechat / wecom / qq）
+# [approval.origins]
+# tui = "ask"
+# telegram = "deny"

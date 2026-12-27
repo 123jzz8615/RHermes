@@ -273,7 +273,10 @@ async fn gateway_start(config_path: &Path) -> Result<(), String> {
 
         // 初始化工具系统（含 MCP 远程工具）
         let (registry, _mcp_report) = crate::tools::full_registry(&config.mcp).await;
-        let dispatcher = Some(crate::tools::ToolDispatcher::new(registry));
+        let dispatcher = Some(
+            crate::tools::ToolDispatcher::new(registry)
+                .with_approval(config.approval.clone(), config.agent.command_allowed_prefixes.clone()),
+        );
 
         // 构建完整的 system prompt
         // 工具清单从注册表动态生成，避免「共 17 个」这类硬编码漂移。

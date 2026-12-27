@@ -10,6 +10,9 @@ pub use registry::*;
 /// BCP 上下文折叠工具组（D23: compress / decompress / search_context / bcp_status）
 mod bcp_tools;
 
+/// 工具审批分级（Approval Gate：风险档 + 来源策略 + Approver）
+pub mod approval;
+
 /// WASM 插件系统
 pub mod wasm_host_functions;
 pub mod wasm_plugin;

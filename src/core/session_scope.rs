@@ -19,13 +19,20 @@ use crate::core::Context;
 // 会话作用域
 // ---------------------------------------------------------------------------
 
-/// 一个会话的作用域：工具工作区 + 折叠账本 Context
+/// 一个会话的作用域：工具工作区 + 折叠账本 Context + 审批闸门上下文
 #[derive(Clone)]
 pub struct SessionScope {
     /// 会话工作区（正斜杠归一化的绝对路径）
     pub workspace: String,
     /// 会话 Context（与 `AgentSession` 持有的是同一个 Arc）
     pub context: Arc<Mutex<Context>>,
+    /// 来源通道名（session key 前缀：tui / telegram / wechat / wecom / qq / acp）
+    pub origin: String,
+    /// 审批器（None = 无交互审批通道，闸门 `Ask` 时按拒绝处理）
+    pub approver: Option<Arc<dyn crate::tools::approval::Approver>>,
+    /// 审批闸门对该来源是否生效（策略非 legacy）。
+    /// run_command 的硬检查据此跳过旧的白名单分支（白名单已由闸门先行裁决）。
+    pub approval_gate_active: bool,
 }
 
 tokio::task_local! {
@@ -128,6 +135,9 @@ mod tests {
         Arc::new(SessionScope {
             workspace: ws.to_string(),
             context: ctx_with(marker),
+            origin: "tui".to_string(),
+            approver: None,
+            approval_gate_active: false,
         })
     }
 
