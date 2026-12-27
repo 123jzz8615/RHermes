@@ -41,6 +41,8 @@ pub struct ToolDispatcher {
     approval: crate::core::ApprovalConfig,
     /// 命令前缀白名单（[agent].command_allowed_prefixes）：run_command 命中即不询问
     command_whitelist: Vec<String>,
+    /// 生命周期钩子（Hooks；默认全空 = 不启用）
+    hooks: crate::core::HooksConfig,
 }
 
 impl ToolDispatcher {
@@ -51,7 +53,16 @@ impl ToolDispatcher {
             max_concurrency: 10,
             approval: crate::core::ApprovalConfig::default(),
             command_whitelist: Vec::new(),
+            hooks: crate::core::HooksConfig::default(),
         }
+    }
+
+    /// 接上生命周期钩子（Hooks）
+    ///
+    /// 不调用则保持 `HooksConfig::default()`（全空脚本），行为与改造前一致。
+    pub fn with_hooks(mut self, hooks: crate::core::HooksConfig) -> Self {
+        self.hooks = hooks;
+        self
     }
 
     /// 设置最大并行数
@@ -133,6 +144,7 @@ impl ToolDispatcher {
         let mut join_set = tokio::task::JoinSet::new();
         let approval = self.approval.clone();
         let whitelist = self.command_whitelist.clone();
+        let hooks = self.hooks.clone();
 
         for call in calls {
             let reg = Arc::clone(&registry);
@@ -140,11 +152,12 @@ impl ToolDispatcher {
             let scope = scope.clone();
             let approval = approval.clone();
             let whitelist = whitelist.clone();
+            let hooks = hooks.clone();
 
             join_set.spawn(async move {
                 let run = async move {
                     let _permit = sem.acquire().await.expect("信号量获取失败");
-                    execute_tool_call(&reg, call, &approval, &whitelist).await
+                    execute_tool_call(&reg, call, &approval, &whitelist, &hooks).await
                 };
                 match scope {
                     Some(scope) => crate::core::with_session_scope(scope, run).await,
@@ -173,7 +186,14 @@ impl ToolDispatcher {
 
     /// 串行执行单个工具调用
     async fn execute_single(&self, call: ToolCall) -> ToolResult {
-        execute_tool_call(&self.registry, call, &self.approval, &self.command_whitelist).await
+        execute_tool_call(
+            &self.registry,
+            call,
+            &self.approval,
+            &self.command_whitelist,
+            &self.hooks,
+        )
+        .await
     }
 }
 
@@ -186,6 +206,7 @@ async fn execute_tool_call(
     call: ToolCall,
     approval: &crate::core::ApprovalConfig,
     command_whitelist: &[String],
+    hooks: &crate::core::HooksConfig,
 ) -> ToolResult {
     let start = Instant::now();
     let name = call.name.clone();
@@ -208,8 +229,62 @@ async fn execute_tool_call(
         return ToolResult::error(call_id, name.clone(), deny_msg);
     }
 
+    let origin = crate::core::current_scope()
+        .map(|s| s.origin.clone())
+        .unwrap_or_default();
+    let args_json = call.arguments.to_string();
+
+    // pre_tool_use hook：退出码非 0 → 拒绝本次调用（输出摘要回给模型）
+    if !hooks.pre_tool_use.trim().is_empty() {
+        let envs = vec![
+            ("RHERMES_TOOL", name.clone()),
+            ("RHERMES_TOOL_ARGS", args_json.clone()),
+            ("RHERMES_ORIGIN", origin.clone()),
+        ];
+        let outcome = crate::tools::hooks::run_hook(&hooks.pre_tool_use, &envs, hooks.timeout_secs).await;
+        if !outcome.ok {
+            tracing::info!(
+                "hook pre_tool_use 拒绝: tool={} detail={}",
+                name,
+                outcome.detail
+            );
+            return ToolResult::error(
+                call_id,
+                name.clone(),
+                format!("⛔ pre_tool_use hook 拒绝了本次调用：{}", outcome.detail),
+            );
+        }
+    }
+
     let result = tool.execute(call.arguments).await;
     let duration_ms = start.elapsed().as_millis() as u64;
+
+    // post_tool_use hook：只观测/记录，不影响工具结果（输出已产生）
+    if !hooks.post_tool_use.trim().is_empty() {
+        let (ok, output) = match &result {
+            Ok(s) => (true, s.clone()),
+            Err(e) => (false, format!("{e}")),
+        };
+        let truncated: String = output
+            .chars()
+            .take(crate::tools::hooks::OUTPUT_ENV_MAX_CHARS)
+            .collect();
+        let envs = vec![
+            ("RHERMES_TOOL", name.clone()),
+            ("RHERMES_TOOL_ARGS", args_json),
+            ("RHERMES_ORIGIN", origin),
+            ("RHERMES_TOOL_OK", if ok { "1".into() } else { "0".into() }),
+            ("RHERMES_TOOL_OUTPUT", truncated),
+        ];
+        let outcome = crate::tools::hooks::run_hook(&hooks.post_tool_use, &envs, hooks.timeout_secs).await;
+        if !outcome.ok {
+            tracing::warn!(
+                "hook post_tool_use 失败（忽略）: tool={} detail={}",
+                name,
+                outcome.detail
+            );
+        }
+    }
 
     match result {
         Ok(output) => ToolResult::success(call_id, name, output, duration_ms),
@@ -776,5 +851,64 @@ mod tests {
         let call = make_call("mcp__x__y", json!({}));
         let results = crate::core::with_session_scope(scope, dispatcher.dispatch(vec![call])).await;
         assert!(!results[0].success);
+    }
+
+    // ---- Hooks 测试 ----
+
+    /// pre_tool_use 退出码非 0 → 拒绝本次调用，工具不执行
+    #[tokio::test]
+    async fn test_pre_hook_nonzero_denies_tool() {
+        let base = tempdir_in_workspace();
+        let dir = tempfile::tempdir_in(base.path()).unwrap();
+        let mut hooks = crate::core::HooksConfig::default();
+        hooks.pre_tool_use = "exit 1".into();
+        let dispatcher =
+            ToolDispatcher::new(builtin_registry(&Config::default())).with_hooks(hooks);
+        let scope = scope_with(dir.path(), None);
+
+        let call = make_call(
+            "write_file",
+            json!({"path": "hook-deny.txt", "content": "x"}),
+        );
+        let results = crate::core::with_session_scope(scope, dispatcher.dispatch(vec![call])).await;
+        assert!(!results[0].success, "pre hook 非 0 应拒绝");
+        assert!(
+            results[0].output.contains("pre_tool_use hook"),
+            "拒绝文案应回给模型: {}",
+            results[0].output
+        );
+        assert!(!dir.path().join("hook-deny.txt").exists(), "被拒后不应写盘");
+    }
+
+    /// pre_tool_use 退出 0 放行；post_tool_use 在工具执行后运行
+    #[tokio::test]
+    async fn test_pre_hook_zero_allows_and_post_hook_runs() {
+        let base = tempdir_in_workspace();
+        let dir = tempfile::tempdir_in(base.path()).unwrap();
+        // 相对 cwd 的 marker 文件（cmd 与 sh 都支持 echo > 相对文件名）
+        let marker = format!("hook_marker_{}.tmp", std::process::id());
+        let marker_path = std::env::current_dir().unwrap().join(&marker);
+        let _ = std::fs::remove_file(&marker_path);
+
+        let mut hooks = crate::core::HooksConfig::default();
+        hooks.pre_tool_use = "exit 0".into();
+        hooks.post_tool_use = format!("echo ran > {marker}");
+        let dispatcher =
+            ToolDispatcher::new(builtin_registry(&Config::default())).with_hooks(hooks);
+        let scope = scope_with(dir.path(), None);
+
+        let call = make_call(
+            "write_file",
+            json!({"path": "hook-allow.txt", "content": "x"}),
+        );
+        let results = crate::core::with_session_scope(scope, dispatcher.dispatch(vec![call])).await;
+        assert!(results[0].success, "pre hook 放行后应成功: {}", results[0].output);
+        assert!(dir.path().join("hook-allow.txt").exists());
+        assert!(
+            marker_path.exists(),
+            "post_tool_use hook 应已执行并写出 marker: {}",
+            marker_path.display()
+        );
+        let _ = std::fs::remove_file(&marker_path);
     }
 }

@@ -275,7 +275,8 @@ async fn gateway_start(config_path: &Path) -> Result<(), String> {
         let (registry, _mcp_report) = crate::tools::full_registry(&config.mcp).await;
         let dispatcher = Some(
             crate::tools::ToolDispatcher::new(registry)
-                .with_approval(config.approval.clone(), config.agent.command_allowed_prefixes.clone()),
+                .with_approval(config.approval.clone(), config.agent.command_allowed_prefixes.clone())
+                .with_hooks(config.hooks.clone()),
         );
 
         // 构建完整的 system prompt

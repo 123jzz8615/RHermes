@@ -59,3 +59,13 @@ timeout_secs = 120
 # [approval.origins]
 # tui = "ask"
 # telegram = "deny"
+
+# ── 生命周期钩子（Hooks）──
+[hooks]
+# 工具执行前：退出码非 0 → 拒绝本次调用（输出摘要回给模型）
+# 环境变量：RHERMES_TOOL / RHERMES_TOOL_ARGS / RHERMES_ORIGIN
+# pre_tool_use = ""
+# 工具执行后：只观测/记录（另有 RHERMES_TOOL_OK / RHERMES_TOOL_OUTPUT）
+# post_tool_use = ""
+# 钩子超时秒数（超时：pre 按拒绝、post 忽略；0 = 不超时）
+timeout_secs = 10

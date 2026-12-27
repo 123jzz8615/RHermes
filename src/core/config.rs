@@ -114,6 +114,9 @@ pub struct Config {
     /// 审批分级配置（Approval Gate）
     #[serde(default)]
     pub approval: ApprovalConfig,
+    /// 生命周期钩子配置（Hooks）
+    #[serde(default)]
+    pub hooks: HooksConfig,
 }
 
 // ---------------------------------------------------------------------------
@@ -1113,6 +1116,40 @@ fn approval_mode_str(m: ApprovalMode) -> &'static str {
 }
 
 // ---------------------------------------------------------------------------
+// 生命周期钩子配置（Hooks）
+// ---------------------------------------------------------------------------
+
+/// 生命周期钩子：在工具调用前后执行用户指定的 shell 命令
+///
+/// 空字符串 = 不启用（默认，零行为变化）。钩子收到的环境变量见 `src/tools/hooks.rs`。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HooksConfig {
+    /// 工具执行前触发：退出码非 0 → 拒绝本次调用（输出摘要回给模型）
+    #[serde(default)]
+    pub pre_tool_use: String,
+    /// 工具执行后触发：只观测/记录，不影响工具结果
+    #[serde(default)]
+    pub post_tool_use: String,
+    /// 钩子超时秒数（超时：pre 按拒绝、post 忽略；0 = 不超时）
+    #[serde(default = "default_hooks_timeout_secs")]
+    pub timeout_secs: u64,
+}
+
+impl Default for HooksConfig {
+    fn default() -> Self {
+        Self {
+            pre_tool_use: String::new(),
+            post_tool_use: String::new(),
+            timeout_secs: default_hooks_timeout_secs(),
+        }
+    }
+}
+
+fn default_hooks_timeout_secs() -> u64 {
+    10
+}
+
+// ---------------------------------------------------------------------------
 // Context 折叠配置（D23：docs/decisions/D23-context-fold.md §2.6）
 // ---------------------------------------------------------------------------
 
@@ -1241,6 +1278,7 @@ impl Default for Config {
             knowledge: KnowledgeConfig::default(),
             jev: JevConfig::default(),
             approval: ApprovalConfig::default(),
+            hooks: HooksConfig::default(),
         }
     }
 }
@@ -1703,6 +1741,26 @@ impl Config {
             }
         }
         s.push('\n');
+
+        // ── 生命周期钩子（Hooks）──
+        s.push_str("# ── 生命周期钩子（Hooks）──\n");
+        s.push_str("# 在工具调用前后执行 shell 命令；空字符串 = 不启用（默认）\n");
+        s.push_str("# 环境变量：RHERMES_TOOL / RHERMES_TOOL_ARGS / RHERMES_ORIGIN\n");
+        s.push_str("#           （post 另有 RHERMES_TOOL_OK / RHERMES_TOOL_OUTPUT）\n");
+        s.push_str("# pre_tool_use 退出码非 0 → 拒绝本次调用（输出摘要回给模型）\n");
+        s.push_str("[hooks]\n");
+        if d.hooks.pre_tool_use.is_empty() {
+            s.push_str("# pre_tool_use = \"\"\n");
+        } else {
+            s.push_str(&format!("pre_tool_use = {:?}\n", d.hooks.pre_tool_use));
+        }
+        if d.hooks.post_tool_use.is_empty() {
+            s.push_str("# post_tool_use = \"\"\n");
+        } else {
+            s.push_str(&format!("post_tool_use = {:?}\n", d.hooks.post_tool_use));
+        }
+        s.push_str("# 钩子超时秒数（超时：pre 按拒绝、post 忽略；0 = 不超时）\n");
+        s.push_str(&format!("timeout_secs = {}\n\n", d.hooks.timeout_secs));
 
         // ── Context 折叠配置（D23）──
         s.push_str("# ── Context 折叠配置（D23，详见 docs/decisions/D23-context-fold.md）──\n");
@@ -2436,6 +2494,7 @@ mod tests {
             knowledge: KnowledgeConfig::default(),
             jev: JevConfig::default(),
             approval: ApprovalConfig::default(),
+            hooks: HooksConfig::default(),
             // D23 §2.6：[context] 节（窗口/软 nudge/硬兜底阈值）
             context: ContextConfig {
                 window_tokens: 64000,
@@ -2485,6 +2544,7 @@ mod tests {
             "[ui]",
             "[agent]",
             "[approval]",
+            "[hooks]",
             "[context]",
             "[provider_pool]",
             "[channels.wecom]",
@@ -2713,6 +2773,25 @@ telegram = "deny"
         let parsed: Config = toml::from_str(&template).unwrap();
         assert_eq!(parsed.approval.mode, ApprovalMode::Legacy);
         assert_eq!(parsed.approval.timeout_secs, 120);
+    }
+
+    // ---- 生命周期钩子配置（Hooks）----
+
+    #[test]
+    fn test_hooks_config_defaults_and_parse() {
+        let cfg = Config::default();
+        assert!(cfg.hooks.pre_tool_use.is_empty());
+        assert!(cfg.hooks.post_tool_use.is_empty());
+        assert_eq!(cfg.hooks.timeout_secs, 10);
+
+        let toml_str = "[hooks]\npre_tool_use = \"echo hi\"\n";
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(cfg.hooks.pre_tool_use, "echo hi");
+        assert!(cfg.hooks.post_tool_use.is_empty());
+        assert_eq!(cfg.hooks.timeout_secs, 10);
+
+        let template = Config::generate_annotated_template();
+        assert!(template.contains("[hooks]"));
     }
 }
 

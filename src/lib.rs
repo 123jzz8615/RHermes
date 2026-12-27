@@ -567,7 +567,8 @@ async fn run_code(resume: bool) {
         )
     };
     let dispatcher = ToolDispatcher::new(registry.clone())
-        .with_approval(config.approval.clone(), config.agent.command_allowed_prefixes.clone());
+        .with_approval(config.approval.clone(), config.agent.command_allowed_prefixes.clone())
+        .with_hooks(config.hooks.clone());
 
     tracing::info!(
         "工具注册表已就绪 · {} 个工具 · {} 个可并行",

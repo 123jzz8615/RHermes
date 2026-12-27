@@ -13,6 +13,9 @@ mod bcp_tools;
 /// 工具审批分级（Approval Gate：风险档 + 来源策略 + Approver）
 pub mod approval;
 
+/// 生命周期钩子（Hooks：pre_tool_use / post_tool_use）
+pub mod hooks;
+
 /// WASM 插件系统
 pub mod wasm_host_functions;
 pub mod wasm_plugin;
