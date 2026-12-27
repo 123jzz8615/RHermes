@@ -351,6 +351,13 @@ impl SessionRouter {
             }
         }
 
+        // 拦截 Side Chat（旁路提问）：/side <问题>
+        // 带当前会话上下文问一个支线问题，不写入主上下文（不动 log / 折叠账本）
+        if matches_command(&inbound.content, "/side") {
+            self.handle_side_question(&inbound).await;
+            return;
+        }
+
         // 拦截知识库学习模式命令（Gateway 模式，全通道）
         // /learn 进入/续学/文件建库；/stop 退出并总结。会话级 kb_mode 由 AgentSession 持有。
         {
@@ -417,6 +424,81 @@ impl SessionRouter {
         // 处理消息
         if let Some(session) = self.sessions.get_mut(&key) {
             session.handle_message(&inbound.content).await;
+        }
+    }
+
+    /// Side Chat（旁路提问）：`/side <问题>`
+    ///
+    /// 带当前会话上下文问一个支线问题：只读 Context 的 API 消息快照 + 一句旁路提示，
+    /// 发一次非流式请求（不带工具）；回答经 `reply_to_channel` 回到来源通道。
+    /// **不写入主上下文**（不动 log / 折叠账本 / 会话状态）—— 问完就忘。
+    async fn handle_side_question(&mut self, inbound: &InboundMessage) {
+        let key = format!("{}:{}", inbound.channel, inbound.chat_id);
+        let question = inbound
+            .content
+            .trim()
+            .strip_prefix("/side")
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if question.is_empty() {
+            self.reply_to_channel(
+                &inbound.channel,
+                &inbound.chat_id,
+                "用法: /side <问题> — 带当前对话上下文问一个支线问题（不影响主对话）",
+            )
+            .await;
+            return;
+        }
+
+        // 当前会话上下文快照（无会话/无历史 → 空列表，仍可回答通用问题）
+        let mut messages: Vec<crate::core::ApiMessage> = match self.sessions.get(&key) {
+            Some(session) => {
+                let ctx = session.context_handle();
+                let guard = ctx.lock().unwrap_or_else(|e| e.into_inner());
+                guard.get_messages()
+            }
+            None => Vec::new(),
+        };
+        messages.push(crate::core::ApiMessage {
+            role: "user".into(),
+            content: format!("[旁路提问 · 仅本次回答，不影响主对话]\n{question}"),
+            tool_calls: None,
+            tool_call_id: None,
+        });
+
+        let request = crate::api::ChatRequest {
+            model: self.transport.model_name().to_string(),
+            messages,
+            stream: false,
+            max_tokens: Some(2048),
+            temperature: None,
+            tools: None,
+            reasoning_effort: None,
+        };
+        match self.transport.chat(request).await {
+            Ok(resp) => {
+                let answer = resp
+                    .choices
+                    .first()
+                    .and_then(|c| c.message.content.clone())
+                    .unwrap_or_default();
+                let text = if answer.trim().is_empty() {
+                    "💬 旁路回答：（模型没有返回内容）".to_string()
+                } else {
+                    format!("💬 旁路回答：\n{answer}")
+                };
+                self.reply_to_channel(&inbound.channel, &inbound.chat_id, &text)
+                    .await;
+            }
+            Err(e) => {
+                self.reply_to_channel(
+                    &inbound.channel,
+                    &inbound.chat_id,
+                    &format!("⚠ 旁路提问失败: {e}"),
+                )
+                .await;
+            }
         }
     }
 
@@ -1595,5 +1677,166 @@ mod tests {
             reply.contains("提供商"),
             "回复应包含提供商列表文本: {reply}"
         );
+    }
+
+    // ---- Side Chat（旁路提问 /side）----
+
+    /// 记录 chat（非流式）请求并返回固定答案的 mock Transport
+    struct SideSpyTransport {
+        captured: Arc<std::sync::Mutex<Vec<Vec<crate::core::ApiMessage>>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for SideSpyTransport {
+        async fn chat(
+            &self,
+            request: crate::api::ChatRequest,
+        ) -> Result<crate::api::ChatResponse, crate::api::ApiError> {
+            self.captured.lock().unwrap().push(request.messages);
+            Ok(crate::api::ChatResponse {
+                id: "side-1".into(),
+                choices: vec![crate::api::Choice {
+                    index: 0,
+                    message: crate::api::ResponseMessage {
+                        role: "assistant".into(),
+                        content: Some("旁路答案".into()),
+                        reasoning_content: None,
+                        tool_calls: None,
+                    },
+                    finish_reason: Some("stop".into()),
+                }],
+                usage: None,
+            })
+        }
+
+        async fn chat_stream(
+            &self,
+            _request: crate::api::ChatRequest,
+            _tx: tokio::sync::mpsc::UnboundedSender<crate::api::ApiEvent>,
+        ) -> Result<(), crate::api::ApiError> {
+            Err(crate::api::ApiError::RetryExhausted)
+        }
+
+        async fn get_balance(&self) -> Result<f64, crate::api::ApiError> {
+            Ok(0.0)
+        }
+
+        fn model_name(&self) -> String {
+            "side-spy".into()
+        }
+
+        fn set_model(&self, _model: &str) {}
+    }
+
+    /// 记录出站文本的测试通道
+    struct RecordingChannel(Arc<std::sync::Mutex<Vec<String>>>);
+
+    #[async_trait::async_trait]
+    impl crate::channel::Channel for RecordingChannel {
+        fn start(
+            self: Arc<Self>,
+            _inbound_tx: tokio::sync::mpsc::UnboundedSender<InboundMessage>,
+            _shutdown_rx: tokio::sync::broadcast::Receiver<()>,
+        ) -> tokio::task::JoinHandle<()> {
+            tokio::spawn(async {})
+        }
+
+        async fn send_message(&self, _chat_id: &str, text: &str) -> Result<(), String> {
+            self.0.lock().unwrap().push(text.to_string());
+            Ok(())
+        }
+
+        fn name(&self) -> &'static str {
+            "test"
+        }
+    }
+
+    fn side_router(
+        captured: Arc<std::sync::Mutex<Vec<Vec<crate::core::ApiMessage>>>>,
+        replies: Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> SessionRouter {
+        let mut channel_mgr = ChannelManager::new();
+        channel_mgr.register(Arc::new(RecordingChannel(replies)));
+        SessionRouter::new(
+            None,
+            None,
+            None,
+            Arc::new(SideSpyTransport { captured }),
+            Arc::new(channel_mgr),
+            &spy_session_config(),
+            "test prompt".into(),
+            None,
+            std::path::PathBuf::from("Z:\\__rhermes_no_such_config__.toml"),
+        )
+    }
+
+    /// /side 带当前会话上下文提问，且不写入主上下文
+    #[tokio::test]
+    async fn side_question_uses_context_without_mutating_it() {
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut router = side_router(captured.clone(), replies.clone());
+
+        // 先发一句，让会话里有一段对话上下文（chat_stream 报错不影响用户消息入 log）
+        router
+            .dispatch(InboundMessage::new("test", "u1", "第一句话"))
+            .await;
+        assert_eq!(router.session_count(), 1);
+        let before = {
+            let session = router.sessions.get("test:u1").expect("会话应存在");
+            let ctx = session.context_handle();
+            let guard = ctx.lock().unwrap();
+            (guard.log_len(), guard.estimated_tokens())
+        };
+
+        router
+            .dispatch(InboundMessage::new("test", "u1", "/side 这个函数是干嘛的"))
+            .await;
+
+        // 旁路请求：非流式 chat 收到一次，上下文快照 + 旁路提示
+        let sent = captured.lock().unwrap();
+        assert_eq!(sent.len(), 1, "应恰好发出一次旁路 chat 请求");
+        let msgs = &sent[0];
+        assert!(
+            msgs.iter().any(|m| m.content.contains("第一句话")),
+            "旁路请求应包含当前会话上下文"
+        );
+        let last = msgs.last().expect("应有旁路提示消息");
+        assert!(last.content.contains("旁路提问"), "最后一条应为旁路提示: {}", last.content);
+        assert!(last.content.contains("这个函数是干嘛的"));
+
+        // 回答回到通道
+        let rep = replies.lock().unwrap();
+        assert!(
+            rep.iter().any(|t| t.contains("旁路回答") && t.contains("旁路答案")),
+            "应回复旁路答案: {rep:?}"
+        );
+
+        // 主上下文未被改动
+        let session = router.sessions.get("test:u1").expect("会话仍在");
+        let ctx = session.context_handle();
+        let guard = ctx.lock().unwrap();
+        assert_eq!(
+            (guard.log_len(), guard.estimated_tokens()),
+            before,
+            "/side 不应修改主上下文"
+        );
+    }
+
+    /// /side 无参数 → 用法提示，不建会话、不发请求
+    #[tokio::test]
+    async fn side_without_question_replies_usage() {
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut router = side_router(captured.clone(), replies.clone());
+
+        router
+            .dispatch(InboundMessage::new("test", "u2", "/side"))
+            .await;
+
+        assert_eq!(router.session_count(), 0, "用法提示不应建会话");
+        assert!(captured.lock().unwrap().is_empty(), "不应发请求");
+        let rep = replies.lock().unwrap();
+        assert!(rep.iter().any(|t| t.contains("用法")), "应回复用法: {rep:?}");
     }
 }

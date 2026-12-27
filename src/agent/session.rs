@@ -249,6 +249,11 @@ impl AgentSession {
         self.context.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// 会话 Context 句柄（Side Chat 读上下文快照用；只读，不要写回）
+    pub fn context_handle(&self) -> Arc<Mutex<crate::core::Context>> {
+        Arc::clone(&self.context)
+    }
+
     /// 追加 volatile 层（时间/画像/项目上下文）到 Immutable Prefix
     /// 必须在首条消息之前调用（router 创建会话后立即注入）
     pub fn append_volatile(&mut self, text: &str) {
