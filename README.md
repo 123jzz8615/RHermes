@@ -24,7 +24,8 @@
 | 🔌 **统一 Plugin 系统** | Plugin trait + PluginRouter：Extism Wasm 沙盒插件（host functions 权限网关）与 SKILL.md 技能插件同一入口 |
 | 🌐 **多渠道接入** | TUI 终端 / 微信个号 / 企业微信 / Telegram 稳定可用；QQ 已收尾（仅 gateway 模式，详见「渠道成熟度」） |
 | 🦾 **Provider 高可用** | 10 类 Provider + 熔断器（连续 3 次失败 / 30s 冷却）+ 主备自动切换，全走 OpenAI 兼容协议 |
-| 🔒 **安全不是后话** | 命令黑名单 75 条（48 危险模式 + 27 链式绕过，属**误操作防护**而非安全边界）/ 白名单 / 工作目录边界 / 配置写保护 / 内网 SSRF 防护 / Wasm 插件权限声明 |
+| 🔒 **安全分层** | 命令黑名单 75 条（48 危险模式 + 27 链式绕过，属**误操作防护**而非安全边界）/ 白名单 / 工作目录边界 / 配置写保护 / 内网 SSRF 防护 / Wasm 插件权限声明；**工具审批分级（Approval Gate）**：只读 / 写入 / 执行 / 联网四档 × 按来源策略（TUI 弹窗 / 渠道默认拒绝）；**生命周期 hooks**（pre/post_tool_use）；**Secrets 只写不读**（`rhermes secret`，只注入 run_command 环境变量） |
+| 🧠 **记忆隔离** | SQLite + FTS5 三层记忆按**会话作用域**（`channel:chat_id`）隔离，多用户不串记忆；召回走 bm25 相对阈值 + 访问频次加权、临时注入不进历史；每轮对话经 LLM **蒸馏**后才入库（不再原样存问答）；`/incognito` 隐身、`/memory forget` 一键清空本会话记忆 |
 
 ---
 
@@ -73,10 +74,17 @@ rhermes mcp setup               # 添加 MCP Server（向导）
 rhermes mcp list                # 看看连了哪些
 rhermes mcp import servers.json # 批量导入
 
+# Secrets — 只写不读的密钥（存 .env，注入 run_command 子进程环境变量，永不回显）
+rhermes secret set GITHUB_TOKEN # 隐藏输入值
+rhermes secret list             # 只列名字
+rhermes secret remove GITHUB_TOKEN
+
 # 配置
 rhermes config init             # 生成带注释的配置模板
 rhermes config check            # 检查配置有没有写对
 ```
+
+TUI 里常用的新增命令：`/side <问题>` 旁路提问（带当前上下文，不写入主对话）· `/incognito` 隐身（本会话不召回、不写记忆）· `/memory forget` 清空本会话记忆。
 
 ---
 
@@ -169,6 +177,13 @@ enabled = true
 base_url = "https://api.typesafe.ai"   # 或自托管兼容端点
 model = "jev-latest"                   # 默认值；可覆盖为具体模型名
 min_confidence = 0.6                   # 低于此置信度走回退
+
+[approval]                       # 工具审批分级（默认 legacy = 不启用，行为同改造前）
+mode = "legacy"                  # legacy | ask | auto | deny（可按 [approval.origins] 分来源覆盖）
+
+[hooks]                          # 生命周期钩子（默认空 = 不启用）
+# pre_tool_use = ""              # 退出码非 0 → 拒绝本次工具调用
+# post_tool_use = ""             # 只观测/记录
 ```
 
 API Key 放 `.env`：
@@ -177,7 +192,7 @@ DEEPSEEK_API_KEY=sk-your-key
 TYPESAFE_API_KEY=your-key        # 启用判断层才需要
 ```
 
-`config.toml` 实际有 19 个配置段；完整带注释模板：`rhermes config init` 一把生成。
+`config.toml` 实际有 22 个配置段；完整带注释模板：`rhermes config init` 一把生成。
 
 ---
 
@@ -186,9 +201,9 @@ TYPESAFE_API_KEY=your-key        # 启用判断层才需要
 | 指标 | 值 |
 |------|:---|
 | 版本 | **v0.8.7**（2026-12-12 发布；v0.8.4–v0.8.7 tag 均已推送远端） |
-| 代码规模 | 96 个 `.rs` 文件（57,317 行，`src/` 目录 wc -l 口径） |
+| 代码规模 | 98 个 `.rs` 文件（60,260 行，`src/` 目录 wc -l 口径） |
 | 内置工具 | 38 个（+ 条件注册 `run_plugin`、`wasm_*`、`mcp__*`） |
-| 测试 | 实测 696 个通过（694 lib 单测 + 2 kb_e2e 集成；另有 3 个 jev 集成测试默认 `#[ignore]`，需真实凭证） |
+| 测试 | 实测 745 个通过（743 lib 单测 + 2 kb_e2e 集成；另有 3 个 jev 集成测试默认 `#[ignore]`，需真实凭证） |
 | 顶层模块 | 14 个目录 + `debug.rs` / `init.rs` / `lib.rs` / `main.rs` |
 | 支持渠道 | TUI / 微信 / 企业微信 / Telegram / QQ（QQ 仅 gateway 模式） |
 | 可执行程序 | rhermes |
@@ -197,6 +212,13 @@ TYPESAFE_API_KEY=your-key        # 启用判断层才需要
 
 ### 近期亮点（v0.7.9 → v0.8.7）
 
+- **未发布（2026-12-27）**
+  - **工具审批分级（Approval Gate）**：`src/tools/approval.rs`——风险 4 档（只读 / 写入 / 执行 / 联网，未知工具按执行档）+ 按来源策略（`legacy` 默认 / `ask` / `auto` / `deny`，`[approval.origins]` 可分渠道覆盖）；闸门在 `ToolDispatcher::execute_tool_call`，TUI 弹窗（y 允许一次 / a 全允许 / n 拒绝，超时按拒绝），渠道默认拒绝；硬性拦截（危险命令模式 / shell 元字符 / 受保护文件）不可被审批绕过。方案见 [docs/approval-gate-plan.md](docs/approval-gate-plan.md)
+  - **生命周期 Hooks**：`src/tools/hooks.rs` + `[hooks]`——`pre_tool_use`（退出码非 0 → 拒绝本次调用）/ `post_tool_use`（只观测），环境变量 `RHERMES_TOOL` / `RHERMES_TOOL_ARGS` / `RHERMES_ORIGIN`（post 另有 `RHERMES_TOOL_OK` / `RHERMES_TOOL_OUTPUT`）
+  - **Secrets 只写不读**：`rhermes secret set|list|remove`，存 `.env`（在受保护文件名单），`run_command` 子进程注入为环境变量、值不进上下文
+  - **记忆系统 P0/P1/P2**：`memories` 表加 `scope`（= 会话 key `channel:chat_id`）隔离多用户记忆；召回改为临时 system 注入（不进 append-only log）；bm25 相对阈值 + `access_count` 加权排序；每轮对话经 LLM `distill_memory` 蒸馏后才入库（不再原样存问答）；`update()` + FTS 同步、`store()` 去重、中文 LIKE 兜底、Gateway 注入 `USER.md`/`MEMORY.md`、`/incognito`、`/memory forget`、渠道会话 `session_messages` 落盘；清理死代码 `memory_manager.rs` 等
+  - **TUI 交互**：运行中提交改为**排队**（本轮 `Done` 后自动发送；`Ctrl+C` 全停并清空排队）· `/side <问题>` 旁路提问（带上下文、不写入主对话）· `/incognito` · `/memory forget`
+  - **构建**：dev profile `debug = "line-tables-only"` + 依赖 `debug = false`（Windows PDB 体积 2.7 G → 0.3 G）
 - **v0.8.7（2026-12-12）**
   - **TUI 主题系统（D27）**：26 个语义颜色 token + 4 套内置预设（`default` / `light` / `nord` / `gruvbox-dark`），支持 `home/themes/*.toml` 自定义主题与 `/theme` 命令，切换即时重绘
   - **发布前全量修复（21 项）**：路径/命令安全边界与 SSRF 逐跳校验、Ctrl+C 取消本轮、`/new` 会话重置、工具关键词下发、`--resume` 上下文回填、费用单价可配置、截图落盘、`parse_document` OCR 配置继承、`read_excel` 旧版 `.xls` 提示等
@@ -233,6 +255,7 @@ TYPESAFE_API_KEY=your-key        # 启用判断层才需要
 | 单模块纵深（调度器/插件/MCP/Provider/判断层/Gateway/通道） | [docs/modules/](docs/modules/README.md) |
 | **ACP 使用教程（Zed / JetBrains / Neovim / Emacs / VS Code）** | [docs/acp-guide.md](docs/acp-guide.md) |
 | **TUI 主题（内置预设 / 自定义主题 / 26 个颜色 token）** | [docs/tui-themes.md](docs/tui-themes.md) |
+| **工具审批分级（Approval Gate）方案与实现记录** | [docs/approval-gate-plan.md](docs/approval-gate-plan.md) |
 | 功能清单 | [FEATURES.md](FEATURES.md) |
 | 护栏与修复管线 | [docs/guardrails.md](docs/guardrails.md) |
 | `/learn` 知识库学习 | [docs/learn-user-guide.md](docs/learn-user-guide.md) |

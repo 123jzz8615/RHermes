@@ -10,7 +10,7 @@ RHermes = Reasonix + Hermes，Rust 版自进化终端 AI 编程 Agent。核心�
 
 ```bash
 cargo build --release        # release 构建
-cargo test                   # 运行全部测试（696 个：694 单测 + 2 集成）
+cargo test                   # 运行全部测试（745 个：743 单测 + 2 集成；3 个 jev 集成默认忽略）
 cargo test tool_name         # 运行单个测试（按名称过滤）
 cargo clippy                 # lint 检查
 cargo fmt                    # 格式化代码
@@ -24,6 +24,7 @@ rhermes --resume             # 恢复上次会话
 rhermes gateway start        # 守护进程模式
 rhermes config init          # 生成配置模板
 rhermes config check         # 检查配置完整性
+rhermes secret set|list|remove <NAME>   # Secrets：只写不读的密钥（.env → run_command 环境变量）
 ```
 
 ## 项目结构
@@ -58,6 +59,8 @@ rhermes config check         # 检查配置完整性
 - 每个工具实现 `Tool` trait（`execute` + `parallel_safe` 标记）
 - `ToolDispatcher` 用 `JoinSet` 并发调度标记为 `parallel_safe` 的工具
 - MCP 远程工具通过 `mcp__` 前缀无缝融入 ToolRegistry
+- 审批分级（`tools/approval.rs`）：只读/写入/执行/联网四档 × 按来源策略（`[approval]`，默认 legacy）——闸门在 `ToolDispatcher::execute_tool_call`
+- 生命周期钩子（`tools/hooks.rs`）：`pre_tool_use` / `post_tool_use`（`[hooks]`，默认空）
 
 **Provider Pool**（`provider/`）:
 - 多 Provider 加权轮询，连续失败触发熔断，自动摘除不健康节点

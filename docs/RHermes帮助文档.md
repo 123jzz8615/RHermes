@@ -450,9 +450,10 @@ Markdown Playbook + `.usage.json` 遥测。详见 [§16 技能系统](#16-技能
 
 详见 [§13 AgentSession & EventSink](#13-agentsession--eventsink)。
 
-### 7.7 记忆编排层 (`agent/memory_manager.rs`)
+### 7.7 记忆编排层（已移除）
 
-Provider trait 接口：prefetch / inject / intercept / sync / flush。预留外部记忆系统支持（honcho / mem0 / memgpt）。
+原 `agent/memory_manager.rs`（`MemoryProvider` trait + 外部 Provider 枚举）全库零引用，2026-12-27 已删除。
+记忆编排现由 `MemorySystem`（`agent/memory.rs`）与 `AgentSession` 直接完成（召回 / 蒸馏入库见 §17）。
 
 ---
 
@@ -479,6 +480,11 @@ Provider trait 接口：prefetch / inject / intercept / sync / flush。预留外
 | `tui/markdown.rs` | 轻量 Markdown → ratatui Line 渲染器（粗体/代码块/标题/引用/列表/分隔线） |
 | `tui/qrcode.rs` | ASCII 二维码渲染器（双宽字符保持正方形比例） |
 | `tui/channel.rs` | TuiChannel 适配器，将 TUI 包装为 `Channel` trait 实现 |
+
+### 后续新增（v0.8.x）
+
+- `tui/theme.rs`（主题系统，D27）/ `tui/command_registry.rs`（30 命令注册表 + 补全）/ `tui/composer.rs`（多行输入）/ `tui/selection.rs`（选择弹窗）/ `tui/transcript.rs`（Ctrl+T 记录）/ `tui/render_cache.rs`（渲染缓存）
+- 运行中提交排队（Steer 排队）；审批弹窗（Approval 模式）；`/side` `/incognito` `/memory forget`
 
 ### TuiChannel
 
@@ -648,6 +654,11 @@ pub trait EventSink: Send + Sync {
 
 ## 14. 配置说明
 
+> 2026-12-27 新增配置段（详见 `docs/approval-gate-plan.md` 与 `FEATURES.md`）：
+> `[approval]`（`mode` / `origins` / `allow_tools` / `timeout_secs`，工具审批分级，默认 `legacy`）与
+> `[hooks]`（`pre_tool_use` / `post_tool_use` / `timeout_secs`，生命周期钩子，默认空 = 不启用）。
+> 完整最新模板以 `rhermes config init` 生成为准（22 个配置段）。
+
 ### config.toml 完整示例（v0.3.0）
 
 ```toml
@@ -764,7 +775,15 @@ rate_limit_secs = 1
 
 ## 17. 记忆系统
 
-同 v0.2.0，三层架构 + SQLite + FTS5 + USER.md / MEMORY.md 导出。
+三层架构（Session / Working / Long-term）+ SQLite + FTS5，2026-12-27 起的现状：
+
+- **作用域隔离**：`memories.scope` = 会话 key（`channel:chat_id`；TUI `tui:local`、ACP `acp`）。`search_scoped` / `remember_scoped` 只在本作用域内读写，多用户不串记忆；老库自动 `ALTER TABLE` 补列并回填 `tui:local`。
+- **召回**：每回合一次 `search_scoped(scope, user_msg, 5)`；排序 `rel = -bm25` + 相对阈值（`RECALL_RELATIVE_FLOOR = 0.25`）+ `access_count` 加权。结果存 `recall_note`，只在请求末尾临时附一条 system 消息（不进 log）。无 simple 扩展时中文查询退回 `LIKE` 子串匹配。
+- **写入**：`store` 去重（同 scope + 同内容）；`update(id, content)` 同步 FTS；`delete_by_scope`（`/memory forget`）；每轮对话后台 `distill_memory()`（LLM 蒸馏一句，`NONE` 不写）→ `remember_scoped(…, ["auto","distilled"])`。
+- **文件记忆**：`memory_md_section()` 读 `memories/USER.md` + `MEMORY.md` 拼进系统提示词（TUI 与 Gateway 共用）；`memory` 工具读写这两个文件。
+- **命令**：`/incognito`（本会话不召回 / 不写记忆）、`/memory forget`（清空本会话作用域记忆）。
+- **会话消息**：`save_session_messages` / `load_session_messages`（TUI + gateway 渠道都落盘）。
+- 已删除：`memory_manager.rs`、`should_nudge`、`aggregate_profile`、`export_memory_md`。
 
 ---
 
@@ -820,7 +839,7 @@ RHermes/
 │   │   ├── session.rs         # AgentSession (新, 提取的 Agent Loop)
 │   │   ├── router.rs          # SessionRouter (新)
 │   │   ├── event_sink.rs      # EventSink trait (新)
-│   │   ├── memory.rs, memory_manager.rs
+│   │   ├── memory.rs, task.rs
 │   │   ├── skill.rs, task.rs, repair.rs, curator.rs
 │   ├── tools/ (8 文件)
 │   │   ├── registry.rs, builtin.rs, dispatcher.rs

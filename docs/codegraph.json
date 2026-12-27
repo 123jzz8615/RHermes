@@ -1,16 +1,16 @@
 {
   "version": "0.8.7",
-  "generated": "2026-12-25",
+  "generated": "2026-12-28",
   "totals": {
-    "files": 96,
-    "lines": 57317,
-    "pub_fns": 587,
-    "tests": 694,
+    "files": 98,
+    "lines": 60260,
+    "pub_fns": 604,
+    "tests": 743,
     "traits": [
+      "Approver",
       "Channel",
       "EventSink",
       "McpResourceSource",
-      "MemoryProvider",
       "Plugin",
       "SearchEngine",
       "Tool",
@@ -21,7 +21,7 @@
   "modules": {
     "acp": {
       "files": 4,
-      "lines": 1732,
+      "lines": 1734,
       "pub_fns": 11,
       "tests": 7,
       "traits": [],
@@ -34,13 +34,12 @@
       ]
     },
     "agent": {
-      "files": 11,
-      "lines": 9196,
-      "pub_fns": 111,
-      "tests": 114,
+      "files": 10,
+      "lines": 10035,
+      "pub_fns": 109,
+      "tests": 126,
       "traits": [
-        "EventSink",
-        "MemoryProvider"
+        "EventSink"
       ],
       "deps": [
         "api",
@@ -53,7 +52,7 @@
     },
     "api": {
       "files": 1,
-      "lines": 1188,
+      "lines": 1195,
       "pub_fns": 11,
       "tests": 11,
       "traits": [],
@@ -78,10 +77,10 @@
       ]
     },
     "core": {
-      "files": 10,
-      "lines": 6428,
-      "pub_fns": 85,
-      "tests": 98,
+      "files": 11,
+      "lines": 6969,
+      "pub_fns": 94,
+      "tests": 110,
       "traits": [],
       "deps": [
         "tui"
@@ -97,7 +96,7 @@
     },
     "gateway": {
       "files": 2,
-      "lines": 918,
+      "lines": 928,
       "pub_fns": 2,
       "tests": 0,
       "traits": [],
@@ -136,7 +135,7 @@
     },
     "lib": {
       "files": 1,
-      "lines": 950,
+      "lines": 1031,
       "pub_fns": 3,
       "tests": 3,
       "traits": [],
@@ -207,11 +206,12 @@
       ]
     },
     "tools": {
-      "files": 18,
-      "lines": 12745,
-      "pub_fns": 73,
-      "tests": 151,
+      "files": 20,
+      "lines": 13926,
+      "pub_fns": 83,
+      "tests": 175,
       "traits": [
+        "Approver",
         "Tool",
         "SearchEngine"
       ],
@@ -225,9 +225,9 @@
     },
     "tui": {
       "files": 10,
-      "lines": 9181,
+      "lines": 9463,
       "pub_fns": 82,
-      "tests": 169,
+      "tests": 170,
       "traits": [],
       "deps": [
         "agent",
@@ -256,7 +256,7 @@
       "tests": 0
     },
     "acp/mod.rs": {
-      "lines": 840,
+      "lines": 842,
       "deps": [
         "agent",
         "tools"
@@ -353,10 +353,10 @@
       "tests": 6
     },
     "agent/memory.rs": {
-      "lines": 1272,
+      "lines": 1601,
       "deps": [],
       "mods": [],
-      "pub_fns": 24,
+      "pub_fns": 25,
       "pub_structs": [
         "MemoryType",
         "MemoryEntry",
@@ -366,34 +366,16 @@
         "MemoryError"
       ],
       "pub_traits": [],
-      "tests": 16
-    },
-    "agent/memory_manager.rs": {
-      "lines": 345,
-      "deps": [
-        "agent"
-      ],
-      "mods": [],
-      "pub_fns": 11,
-      "pub_structs": [
-        "BuiltinProvider",
-        "ExternalProviderType",
-        "MemoryManager"
-      ],
-      "pub_traits": [
-        "MemoryProvider"
-      ],
-      "tests": 5
+      "tests": 25
     },
     "agent/mod.rs": {
-      "lines": 23,
+      "lines": 22,
       "deps": [],
       "mods": [
         "curator",
         "event_sink",
         "guardrails",
         "memory",
-        "memory_manager",
         "repair",
         "router",
         "session",
@@ -426,7 +408,7 @@
       "tests": 20
     },
     "agent/router.rs": {
-      "lines": 1569,
+      "lines": 2055,
       "deps": [
         "agent",
         "channel",
@@ -440,10 +422,10 @@
         "SessionRouter"
       ],
       "pub_traits": [],
-      "tests": 15
+      "tests": 20
     },
     "agent/session.rs": {
-      "lines": 2410,
+      "lines": 2680,
       "deps": [
         "agent",
         "api",
@@ -452,14 +434,14 @@
         "tools"
       ],
       "mods": [],
-      "pub_fns": 16,
+      "pub_fns": 22,
       "pub_structs": [
         "CancelSignal",
         "SessionConfig",
         "AgentSession"
       ],
       "pub_traits": [],
-      "tests": 23
+      "tests": 25
     },
     "agent/skill.rs": {
       "lines": 1066,
@@ -477,7 +459,7 @@
       "tests": 14
     },
     "agent/task.rs": {
-      "lines": 521,
+      "lines": 621,
       "deps": [
         "api",
         "core",
@@ -485,15 +467,15 @@
         "tools"
       ],
       "mods": [],
-      "pub_fns": 4,
+      "pub_fns": 6,
       "pub_structs": [
         "SubAgentResult"
       ],
       "pub_traits": [],
-      "tests": 1
+      "tests": 2
     },
     "api/mod.rs": {
-      "lines": 1188,
+      "lines": 1195,
       "deps": [
         "core",
         "provider"
@@ -707,10 +689,10 @@
       "tests": 0
     },
     "core/config.rs": {
-      "lines": 2614,
+      "lines": 2875,
       "deps": [],
       "mods": [],
-      "pub_fns": 9,
+      "pub_fns": 10,
       "pub_structs": [
         "Config",
         "ProxyMode",
@@ -740,13 +722,16 @@
         "PricingConfig",
         "ModelPrice",
         "AgentConfig",
+        "ApprovalMode",
+        "ApprovalConfig",
+        "HooksConfig",
         "ContextConfig",
         "ConfigError",
         "LiteParseSettings",
         "KnowledgeConfig"
       ],
       "pub_traits": [],
-      "tests": 21
+      "tests": 26
     },
     "core/context.rs": {
       "lines": 2258,
@@ -795,7 +780,7 @@
       "tests": 0
     },
     "core/mod.rs": {
-      "lines": 59,
+      "lines": 63,
       "deps": [],
       "mods": [
         "archive",
@@ -805,6 +790,7 @@
         "http_client",
         "path",
         "prefix_cache",
+        "secrets",
         "session_scope",
         "tool_bootstrap"
       ],
@@ -835,8 +821,17 @@
       "pub_traits": [],
       "tests": 4
     },
+    "core/secrets.rs": {
+      "lines": 266,
+      "deps": [],
+      "mods": [],
+      "pub_fns": 8,
+      "pub_structs": [],
+      "pub_traits": [],
+      "tests": 7
+    },
     "core/session_scope.rs": {
-      "lines": 220,
+      "lines": 230,
       "deps": [
         "core",
         "tui"
@@ -875,7 +870,7 @@
       "tests": 6
     },
     "gateway/mod.rs": {
-      "lines": 642,
+      "lines": 652,
       "deps": [
         "channel",
         "core"
@@ -1029,7 +1024,7 @@
       "tests": 7
     },
     "lib.rs": {
-      "lines": 950,
+      "lines": 1031,
       "deps": [
         "channel",
         "core",
@@ -1058,6 +1053,7 @@
         "LogMode",
         "Cli",
         "CommonCommands",
+        "SecretCommand",
         "ConfigCommand",
         "McpCommand",
         "GatewayCommand",
@@ -1319,6 +1315,26 @@
       "pub_traits": [],
       "tests": 1
     },
+    "tools/approval.rs": {
+      "lines": 503,
+      "deps": [
+        "api",
+        "core"
+      ],
+      "mods": [],
+      "pub_fns": 7,
+      "pub_structs": [
+        "RiskTier",
+        "Decision",
+        "ApprovalDecision",
+        "ApprovalRequest",
+        "TuiApprover"
+      ],
+      "pub_traits": [
+        "Approver"
+      ],
+      "tests": 10
+    },
     "tools/bcp_tools.rs": {
       "lines": 846,
       "deps": [
@@ -1338,7 +1354,7 @@
       "tests": 19
     },
     "tools/builtin.rs": {
-      "lines": 5461,
+      "lines": 5497,
       "deps": [
         "api",
         "core",
@@ -1381,21 +1397,32 @@
       "tests": 62
     },
     "tools/dispatcher.rs": {
-      "lines": 457,
+      "lines": 914,
       "deps": [
         "core",
         "tools"
       ],
       "mods": [],
-      "pub_fns": 4,
+      "pub_fns": 6,
       "pub_structs": [
         "ToolDispatcher"
       ],
       "pub_traits": [],
-      "tests": 7
+      "tests": 17
+    },
+    "tools/hooks.rs": {
+      "lines": 170,
+      "deps": [],
+      "mods": [],
+      "pub_fns": 1,
+      "pub_structs": [
+        "HookOutcome"
+      ],
+      "pub_traits": [],
+      "tests": 4
     },
     "tools/liteparse.rs": {
-      "lines": 711,
+      "lines": 720,
       "deps": [
         "core",
         "tools"
@@ -1411,10 +1438,12 @@
       "tests": 10
     },
     "tools/mod.rs": {
-      "lines": 285,
+      "lines": 291,
       "deps": [],
       "mods": [
         "bcp_tools",
+        "approval",
+        "hooks",
         "wasm_host_functions",
         "wasm_plugin",
         "builtin",
@@ -1633,7 +1662,7 @@
       "tests": 0
     },
     "tui/command_registry.rs": {
-      "lines": 496,
+      "lines": 514,
       "deps": [],
       "mods": [],
       "pub_fns": 3,
@@ -1670,7 +1699,7 @@
       "tests": 17
     },
     "tui/mod.rs": {
-      "lines": 5150,
+      "lines": 5414,
       "deps": [
         "agent",
         "api",
@@ -1702,7 +1731,7 @@
         "SelectionKind"
       ],
       "pub_traits": [],
-      "tests": 81
+      "tests": 82
     },
     "tui/qrcode.rs": {
       "lines": 99,

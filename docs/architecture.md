@@ -1,6 +1,6 @@
 # RHermes 架构总览
 
-> 多 Provider 终端 AI Agent · Rust 2024 edition · **96 个 `.rs` 文件 / 57,317 行** ·
+> 多 Provider 终端 AI Agent · Rust 2024 edition · **98 个 `.rs` 文件 / 60,260 行** ·
 > **38 个内置工具** + MCP 动态 + Wasm 插件 · 自进化技能系统 · Jev 判断层 · 知识库学习
 >
 > 本文对应当前代码：**v0.8.7**（`Cargo.toml`，工作区当前版本）。文中数字为 `wc -l` 口径（含空行），权威计数见 `codegraph.md`。
@@ -51,22 +51,22 @@
 
 | 模块 | 文件 | 行数 | 职责 | 专项文档 |
 |------|:---:|-----:|------|---------|
-| `tools/` | 18 | 12,745 | 工具注册/调度/内置实现/搜索/Office | 本文 §六 |
-| `agent/` | 11 | 9,196 | 智能体核心 | `guardrails.md` |
+| `tools/` | 20 | 13,926 | 工具注册/调度/内置实现/搜索/Office/审批分级/钩子 | 本文 §六 |
+| `agent/` | 10 | 10,035 | 智能体核心 | `guardrails.md` |
 | `channel/` | 11 | 4,742 | 五渠道接入 | `modules/channel.md` · `wechat-setup.md` |
-| `tui/` | 10 | 9,181 | 终端界面（ratatui 0.30 + 渲染缓存） | 本文 §三 |
-| `core/` | 10 | 6,428 | 配置/上下文/折叠账本/路径/HTTP/缓存/归档/会话作用域/工具预装 | 本文 §十 |
+| `tui/` | 10 | 9,463 | 终端界面（ratatui 0.30 + 渲染缓存） | 本文 §三 |
+| `core/` | 11 | 6,969 | 配置/上下文/折叠账本/路径/HTTP/缓存/归档/会话作用域/工具预装/Secrets | 本文 §十 |
 | `knowledge/` | 5 | 2,806 | 知识库存储/图谱/Bento | `learn-*.md` 3 篇 |
 | `mcp/` | 8 | 2,737 | MCP 客户端（三传输 + 工具热刷新 + resources 工具） | `modules/mcp.md` · 本文 §七 |
 | `provider/` | 4 | 1,671 | Provider 池/熔断/粘性调度/加权轮询 | `modules/provider.md` · 本文 §五 |
-| `acp/` | 4 | 1,732 | ACP Agent 协议（stdio JSON-RPC） | `decisions/D26-acp-agent.md` |
-| 根级 | 4 | 2,231 | `lib.rs`(950) `init.rs`(917) `debug.rs`(360) `main.rs`(4) | 本文 §十 |
-| `api/` | 1 | 1,188 | OpenAI 兼容请求/响应/事件模型 | 本文 §五 |
-| `gateway/` | 2 | 918 | 守护进程 + 配置向导 | `modules/gateway.md` · 本文 §三 |
+| `acp/` | 4 | 1,734 | ACP Agent 协议（stdio JSON-RPC） | `decisions/D26-acp-agent.md` |
+| 根级 | 4 | 2,312 | `lib.rs`(1031) `init.rs`(917) `debug.rs`(360) `main.rs`(4) | 本文 §十 |
+| `api/` | 1 | 1,195 | OpenAI 兼容请求/响应/事件模型 | 本文 §五 |
+| `gateway/` | 2 | 928 | 守护进程 + 配置向导 | `modules/gateway.md` · 本文 §三 |
 | `plugin/` | 4 | 777 | 统一插件系统（Extism/SKILL.md） | `modules/plugin.md` · 本文 §七 |
 | `judge/` | 3 | 728 | Jev 判断层 | `modules/judge.md` · 本文 §四.7 |
 | `scheduler/` | 1 | 237 | cron 定时任务 | `modules/scheduler.md` · 本文 §三 |
-| **合计** | **96** | **57,317** | | |
+| **合计** | **98** | **60,260** | | |
 
 > 📂 **模块级文档**见 `docs/modules/`：`scheduler.md` · `plugin.md` · `mcp.md` · `provider.md` · `judge.md` · `gateway.md` · `channel.md`。
 
@@ -118,7 +118,9 @@ async fn send_typing(...)      // 默认空实现
 `App`（`tui/mod.rs:199`）持有 `tui_router_mode` / `outbound_rx` / `channel_inbound_tx` / `thinking_buffer` / `show_thinking` 等。
 - `tui/markdown.rs` — pulldown-cmark 事件流 + syntect 代码高亮（D21；流式输出期间走 `render_plain` 快路径）
 - `tui/qrcode.rs` — `render_ascii_qr` 终端 ASCII 二维码
-- D24：`command_registry.rs`（23 命令统一注册表 + InputMode 状态机）/ `composer.rs`（多行输入）/ `selection.rs`（选择弹窗）/ `transcript.rs`（Ctrl+T 完整记录）/ `render_cache.rs`（渲染缓存）
+- D24：`command_registry.rs`（30 命令统一注册表：本地 22 + Router 8 + InputMode 状态机，含 Approval 审批弹窗模式）/ `composer.rs`（多行输入）/ `selection.rs`（选择弹窗）/ `transcript.rs`（Ctrl+T 完整记录）/ `render_cache.rs`（渲染缓存）
+- 运行中提交排队 `queued_inputs`（Steer 排队：Done / Error / 取消收尾 / 命令回复到达后 `drain_queued_input` 发下一条；Ctrl+C 全停并清空）
+- 审批弹窗：`pending_approval`（`ApiEvent::ApprovalRequest` → `y`/`a`/`n`，等待审批期间不报 stalled）；`render_approval_popup`
 - ✅ `ApiEvent::Thinking`（`mod.rs:962`）累积进 `thinking_buffer`，Done 时一次性展示（生产者见 §5.2）；`ProviderMeta` 分支（`mod.rs:967`）记录 `routed_model` / `latency_ms` 供状态栏（transport 在流结束前发送，见 §5.2）
 
 ### 3.4 `scheduler/` — cron 定时任务
@@ -147,22 +149,28 @@ Gateway 模式下从 `config.scheduler.tasks` 读 cron 表达式，`cron::Schedu
 | 动态工具筛选 | `select_tools_with(registry, msg)` 按关键词筛（`mcp__*` 始终纳入；`registry = None` 时用进程级 `all_tool_defs()`），命中 <5 回退全量 |
 | 思考强度推断 | `infer_reasoning_effort()`：复杂词或 >500 字 → high；简单词 → low；≤2 字 → None |
 | 进化建议 | 每 5 轮输出一次 |
-| 记忆召回 | limit 5 |
+| 记忆召回 | limit 5（`search_scoped`：scope = 会话 key；`recall_note` 只作为请求末尾临时 system 消息，不进 log；`/incognito` 跳过） |
+| 记忆写入 | 每轮后台 `distill_memory()` 蒸馏 → `remember_scoped(…, ["auto","distilled"])`；`/incognito` 跳过 |
 | 教学规则 | `KB_TUTOR_BLOCK` 内嵌块（`session.rs:1483`） |
 
 ### 4.2 `agent/router.rs`（1304 行）— 多会话路由
 
 会话键 `format!("{}:{}", channel, chat_id)`（`router.rs:267` / `:340`，按入站 `channel` + `chat_id` 隔离）。
-拦截并处理 `/learn` `/stop` `/summary` `/model`；承载知识库建库闭环。
+拦截并处理 `/learn` `/stop` `/summary` `/model` `/side`（旁路提问，不写主上下文）`/incognito`（隐身）`/memory forget`（清空本作用域）；承载知识库建库闭环；渠道（非 tui）会话消息落盘 `session_messages`。
 
 **知识库相关常量**：`CHUNK_CHARS = 20000`、小文件全文注入阈值 **24000** 字符、`KB_BUILD_MAX_RETRIES = 3`、`KB_BUILD_MIN_NODES = 5`、`KB_BUILD_HEARTBEAT_SECS = 60`。
 
-### 4.3 `agent/memory.rs`（1272 行）+ `memory_manager.rs`（345 行）
+### 4.3 `agent/memory.rs` — 长期记忆（SQLite + FTS5）
 
-三层记忆（Session / Working / LongTerm）落 SQLite + FTS5（WAL）。API：`store` / `get` / `search` / `list` / `delete` / `should_nudge`（默认 300s）/ `recent` / `export_memory_md` / 画像 `load_profile`·`save_profile`·`aggregate_profile` / 会话消息 `save_session_messages`·`load_session_messages`。
+三层记忆（Session / Working / LongTerm）落 SQLite + FTS5（WAL），**按作用域 `scope` 隔离**（= 会话 key `channel:chat_id`；TUI `tui:local`、ACP `acp`）。老库打开时自动 `ALTER TABLE` 补 `scope` 列并把历史条目回填到 `tui:local`。
 
-`memory_manager.rs` 定义 `MemoryProvider` trait（`prefetch` / `inject` / `intercept` / `sync` / `flush`）、`BuiltinProvider`，以及 8 种外部类型枚举（Honcho / Mem0 / MemGpt / Memary / Letta / Zep / Graphiti / Custom）。
-> ⚠️ `intercept` 当前恒返回 `None`（无实际拦截逻辑）；文件头带 `#![allow(dead_code)]`。
+API：`store`（同 scope + 同内容去重）/ `get` / `update`（同步 FTS：外部内容表须用 `'delete'` 指令 + 旧列值）/ `search`（全局）/ `search_scoped`（会话召回用）/ `list` / `delete` / `delete_by_scope`（`/memory forget`，删后 `rebuild` FTS）/ `recent` / `count` / `remember`·`remember_scoped` / 画像 `load_profile`·`save_profile` / 会话消息 `save_session_messages`·`load_session_messages`（TUI + 渠道）/ `prune_tagged_working`。
+
+- 检索：simple 扩展可用时 `jieba_query`，否则裸 MATCH；**中文兜底**：FTS 零命中且查询含非 ASCII → `LIKE` 子串匹配（转义 `% _ \`）。
+- 排序：`bm25(memories_fts)` → `rel = -bm25`，相对阈值 `RECALL_RELATIVE_FLOOR = 0.25` + `access_count` 加权（`rel + 0.05·ln(1+access_count)`）。
+- 蒸馏入库：`agent/task.rs::distill_memory()`（单次 LLM 调用，输出一条 ≤80 字陈述句或 `NONE`）+ `parse_distilled()`。
+- `memory_md_section()`：读 `memories/USER.md` + `MEMORY.md` 拼系统提示词记忆段（TUI 与 Gateway 共用）。
+- 已删除：`agent/memory_manager.rs`（原 MemoryProvider / 外部 Provider 枚举，全库零引用）、`should_nudge` / `aggregate_profile` / `export_memory_md`。
 
 ### 4.4 `agent/skill.rs`（1066 行）+ `curator.rs`（626 行）
 
@@ -264,6 +272,9 @@ Gateway 模式下从 `config.scheduler.tasks` 读 cron 表达式，`cron::Schedu
 - 命令白名单 `agent.command_allowed_prefixes`（按首个词的命令名**精确匹配**，不再前缀匹配）+ `command_require_confirm`。
 - 受保护文件（`config.toml` / `.env` / 密钥等）不可经 shell 读取：只拦**路径形式且确实存在**的引用（`cat ../.env`、`cat /abs/.env`），`echo .env`、`ls *.env`、变量拼接不误伤。
 - 以上校验集中在 `tools::check_command_security()`，内置 `run_command` 与 ACP `TermProxy` 共用同一套逻辑。
+- **工具审批分级（Approval Gate，`tools/approval.rs`）**：风险 4 档（只读 / 写入 / 执行 / 联网；未知工具按执行档）+ 按来源策略 `legacy`（默认）/ `ask` / `auto` / `deny`（`[approval.origins]` 可覆盖）；闸门在 `execute_tool_call`（审批→`pre_tool_use` hook→执行→`post_tool_use` hook）。`ask` 下 TUI 弹窗（y/a/n，超时按拒绝），无审批通道的来源默认拒绝；`allow_tools` 与 `command_allowed_prefixes` 命中不询问；硬性拦截（`check_command_hard`）不可被审批绕过。
+- **生命周期 hooks（`tools/hooks.rs`，`[hooks]`）**：`pre_tool_use` 退出码非 0 → 拒绝本次调用；`post_tool_use` 只观测；env `RHERMES_TOOL` / `RHERMES_TOOL_ARGS` / `RHERMES_ORIGIN`（post 另有 `RHERMES_TOOL_OK` / `RHERMES_TOOL_OUTPUT`）。
+- **Secrets（`core/secrets.rs`）**：`rhermes secret set|list|remove` 存 `.env`（受保护文件）；`run_command` 子进程把 `.env` 键值对注入为环境变量，值不进上下文。
 - `read_file` 除工作目录外还放行 `data_root/home/`（知识库 sources / 图谱 / bento）。
 - `web_fetch`：scheme 白名单 + SSRF 防护 + 扩展名预检 + Content-Type 检查 + 5MB 上限。代理请求失败时回退直连一次（`create_fetch_direct_client`，HTTP 客户端统一 `connect_timeout(10s)`；`[proxy.rules] web_fetch = false` 可关闭代理）。
   - SSRF 判定基于 `reqwest::Url` + `IpAddr`：主机黑名单（`localhost` / `*.localhost` / 云元数据域名）、IP 字面量（含 IPv6 与 WHATWG 规范化后的 `127.1`、`0x7f.0.0.1`、`2130706433`、`0177.0.0.1`）、域名经 `tokio::net::lookup_host` 解析后任一 IP 落入内网即拒绝（解析失败同样拒绝）。内网段含回环、私有、链路本地、CGNAT 100.64/10、组播、文档网段、`0/8`。
@@ -351,9 +362,9 @@ trait Plugin {
 兼容路径 `compress()`：`TAIL_BUDGET_TOKENS = 16384`（×2 转 bytes）+ `recent_msgs.len() < 20` 双约束；`MIN_RECENT_KEEP = 2`；摘要 prompt 为六段式（Goal / Decisions & rationale / Files & code / Commands & outcomes / Errors & fixes / Pending & next step）。
 token 估算 `body.len() / 2`（`INITIAL_BYTES_PER_TOKEN = 2.0`），并按 Usage 事件 EMA 校准（`USAGE_WINDOW = 20`、`RATIO_ALPHA = 0.3`，比值钳制 0.5–10.0）。
 
-### 10.2 `core/config.rs`（2330 行）— 19 个配置段
+### 10.2 `core/config.rs` — 22 个配置段
 
-`api` · `providers` · `request` · `memory` · `debug` · `display` · `agent` · `context` · `provider_pool` · `channels` · `proxy` · `gateway` · `scheduler` · `wasm` · `mcp` · `search` · `liteparse` · `knowledge` · `jev`
+`api` · `providers` · `request` · `jev` · `memory` · `debug` · `display` · `ui` · `pricing` · `agent` · `approval` · `hooks` · `context` · `provider_pool` · `channels` · `proxy` · `gateway` · `scheduler` · `wasm` · `mcp` · `search` · `liteparse`（模板产出 22 段；`knowledge` 在 Config 里但模板不产出）
 （另 `api_key` 走 `.env`，`#[serde(skip)]`）
 
 `.env` 约定：`{PROVIDER}_API_KEY` → `providers.{name}`；`TYPESAFE_API_KEY` → jev；另有 `SERPER_API_KEY` / `SEARCH_PROXY` / `TELEGRAM_BOT_TOKEN` / `QQ_BOT_APP_ID` / `QQ_BOT_APP_SECRET`。
@@ -484,8 +495,6 @@ rhermes                       # TUI
 | ~~MCP 工具热刷新~~ | `mcp/adapter.rs` | ✅ **已闭环**：`notifications/tools/list_changed` → `watch` 广播 → `ToolRegistry::upsert/remove`（内部可变、克隆共享）→ `all_tool_defs` / 会话 `select_tools` 即时可见，无需重启 |
 | ~~MCP resources / sampling~~ | `mcp/` | ✅ **resources 已包装为工具**（`mcp__<server>__list_resources` / `read_resource`，blob 不再丢弃）；sampling 仍无实现 |
 | `Curator` umbrella 合并 | `agent/curator.rs` | ⚠️ 仅 `UmbrellaAction` 枚举占位 |
-| `MemoryManager::intercept` | `agent/memory_manager.rs` | ⚠️ 恒 `None` |
-| `grading`/外部记忆 Provider | `agent/memory_manager.rs` | ⚠️ 仅枚举，无具体实现 |
 | MCP sampling | `core/config.rs` | ⚠️ `sampling_enabled` / `sampling_max_tokens` 配置存在，无实现 |
 | MCP Server 配置热加载 | `tools/builtin.rs::full_registry` | ⚠️ `servers` 只在启动时读取一次；热刷新仅覆盖已连接 Server 的工具列表，增删 Server 仍需重启 |
 | ACP 可选能力 / 会话级 MCP 形态 | `acp/` | ⚠️ `session/list\|resume\|close` 未实现（TCK SKIPPED 项）；`mcpServers` 仅 stdio，http/sse 形态跳过 |

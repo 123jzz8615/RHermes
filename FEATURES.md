@@ -18,32 +18,28 @@
   - 空响应兜底：连续空回复最多补问 2 次（v0.7.25）
   - 动态工具筛选 `select_tools()`（命中不足 5 个时回退全量）与思考强度推断 `infer_reasoning_effort()`
   - 工具输出按工具分级截断（run_command 5000 / web_search 4000 / web_fetch 8000 / read_file 10000 / 默认 5000 字符）
+  - 记忆召回：每回合一次 `search_scoped(scope, user_msg, 5)`（scope = 会话 key，多用户隔离）；结果存 `recall_note`，构造请求时临时附一条末尾 system 消息（不进 log、不占折叠 / 缓存前缀）
+  - 记忆写入：本轮结束后后台 `distill_memory()`（LLM 单次调用提炼一条陈述句，`NONE` 不写）→ `remember_scoped(…, ["auto","distilled"])`；`/incognito` 隐身时跳过召回 / 蒸馏 / 自动提炼
+  - 运行时开关：`with_memory_scope()` 覆盖作用域（ACP 用 `acp`）、`toggle_incognito()`、`attach_approver()`、`attach_cancel()`、`context_handle()`（侧读快照）
 
 ### 1.2 MemorySystem — 三层长期记忆系统
-- **描述**：基于 SQLite + FTS5 全文索引的三层记忆架构
+- **描述**：基于 SQLite + FTS5 全文索引的三层记忆架构，按会话作用域隔离
 - **源文件**：`src/agent/memory.rs`
 - **功能点**：
   - **Session Memory** — 当前会话上下文（自动管理）
   - **Working Memory** — 跨会话活跃知识（当前项目相关）
   - **Long-term Memory** — 持久化知识库（永久保存）
-  - FTS5 全文索引搜索（`search()`）
-  - 记忆条目操作（`store` 创建 / `get` 读取 / `search`+`list` 检索 / `delete` 删除；**无 update**）
-  - Nudge 机制（`should_nudge`，默认间隔 300s）
-  - 最近记忆查询（`recent()`）
-  - 用户画像聚合（`load_profile` / `save_profile` / `aggregate_profile`）与 MEMORY.md 导出
-  - 会话消息落库与回放（`save_session_messages` / `load_session_messages`）
+  - **作用域 `scope`** = 会话 key（`channel:chat_id`；TUI 为 `tui:local`，ACP 统一 `acp`）：`search_scoped` / `remember_scoped` 只在本作用域内读写（多用户不串记忆）；老库打开时自动 `ALTER TABLE` 补列并把历史条目回填到 `tui:local`
+  - **检索**：FTS5（simple 扩展可用时走 `jieba_query`，否则回退裸 MATCH）；**中文兜底**：FTS 零命中且查询含非 ASCII → `LIKE` 子串匹配（转义 `% _ \`）；召回排序 `rel = -bm25` + **相对阈值**（`RECALL_RELATIVE_FLOOR = 0.25`，明显弱于最佳命中的丢弃）+ `access_count` 加权（`rel + 0.05·ln(1+access_count)`）
+  - **写入**：`store()` 同 scope + 同内容去重（返回既有 id 并刷新访问计数）；`update(id, content)` 同步 FTS（外部内容表须用 `'delete'` 指令带旧列值 + 插新值）；`delete(id)`；`delete_by_scope(scope)`（`/memory forget`，删后 `rebuild` FTS）
+  - **蒸馏入库**：`distill_memory()`（`agent/task.rs`）把一轮对话用 LLM 蒸馏成一条 ≤80 字陈述句（或 `NONE`），`parse_distilled()` 解析（去引号 / NONE / 过短过滤 / 截 200 字）
+  - **召回临时注入**：`recall_note` 只在构造请求时作为末尾 system 消息附加（不写 log、不占历史）
+  - 会话消息落库与回放（`save_session_messages` / `load_session_messages`）：TUI 与 gateway 渠道均落盘
+  - `memory_md_section()`：读 `memories/USER.md` + `MEMORY.md` 拼成系统提示词记忆段（TUI 与 Gateway 共用）
+  - 用户画像：`load_profile` / `save_profile`（`user_profile` 表 + USER.md）
+  - 最近记忆查询（`recent()`）/ 按类型列举（`list()`）/ 计数（`count()`）
 
-### 1.3 MemoryManager — 记忆编排层
-- **描述**：MemoryProvider trait + 内置+外部 Provider 路由
-- **源文件**：`src/agent/memory_manager.rs`
-- **功能点**：
-  - `MemoryProvider` trait 定义 5 个生命周期方法：`prefetch`/`inject`/`intercept`/`sync`/`flush`
-  - `BuiltinProvider` — 内置 SQLite+FTS5 + MEMORY.md + USER.md
-  - 外部 Provider 接口（支持 honcho/mem0 等第三方记忆系统）
-  - 记忆工具 schema 合并
-  - Provider 生命周期钩子广播
-
-### 1.4 SkillEngine — 技能引擎
+### 1.3 SkillEngine — 技能引擎
 - **描述**：基于 Markdown playbook 的可复用技能引擎，兼容 agentskills.io 格式
 - **源文件**：`src/agent/skill.rs`
 - **功能点**：
@@ -59,7 +55,7 @@
   - 健康度判定：成功率 >0.5 为健康、<0.3 需关注；使用 >10 次且成功率 >0.95 触发进化建议
   - 技能名仅允许字母数字与 `_` `-`
 
-### 1.5 Curator — 自治技能生命周期管理
+### 1.4 Curator — 自治技能生命周期管理
 - **描述**：自动管理技能状态生命周期
 - **源文件**：`src/agent/curator.rs`
 - **功能点**：
@@ -70,7 +66,7 @@
   - 归档目录 (`_archived/`)
   - Pinned 技能保护（防止 curator 误触）
 
-### 1.6 Repair Pipeline — Tool-Call 修复流水线
+### 1.5 Repair Pipeline — Tool-Call 修复流水线
 - **描述**：四道工序修复 DeepSeek 模型在 tool-call 上的常见问题
 - **源文件**：`src/agent/repair.rs`
 - **功能点**：
@@ -79,7 +75,7 @@
   - **Truncation** — 检测并补全截断的 JSON
   - **Storm** — 抑制相同 (tool, args) 的重复调用（时间窗口+重复计数）
 
-### 1.7 Guardrails — 护栏系统
+### 1.6 Guardrails — 护栏系统
 - **描述**：响应验证器 + 纠正消息构建器
 - **源文件**：`src/agent/guardrails.rs`
 - **功能点**：
@@ -88,15 +84,18 @@
   - 校验失败时构建纠正消息注入 Context
   - 支持多轮自纠正（重试机制）
 
-### 1.8 SessionRouter — 多会话路由
+### 1.7 SessionRouter — 多会话路由
 - **描述**：按 `channel:chat_id` 分配和管理多个 AgentSession
 - **源文件**：`src/agent/router.rs`
 - **功能点**：
   - 多用户会话隔离（每个 `channel:chat_id` 独立会话）
   - 学生认证身份管理
   - 向导状态管理
+  - 斜杠命令拦截：`/new` `/model` `/learn` `/stop` `/summary` `/side`（旁路提问）`/incognito`（隐身开关）`/memory forget`（清空本会话作用域记忆）
+  - `make_approver()`：tui + `ask` 模式 → `TuiApprover`，其余来源不注入（闸门 `Ask` 无审批通道时按拒绝）
+  - 渠道会话消息落盘 `session_messages`（非 tui 渠道在 `handle_message` 后写入，key 作 session_id）
 
-### 1.9 SubAgent — 子 Agent 系统
+### 1.8 SubAgent — 子 Agent 系统
 - **描述**：主 Agent 将子任务委托给独立的子 Agent 执行
 - **源文件**：`src/agent/task.rs`
 - **功能点**：
@@ -105,7 +104,7 @@
   - 自动提炼（`auto_refine_skill` 最多 8 轮 / `auto_refine_memory`，max_tokens 2048）
   - 使用 `Arc<dyn Transport>`（**非** ProviderPool）；**无递归深度限制**
 
-### 1.10 EventSink — 事件抽象层
+### 1.9 EventSink — 事件抽象层
 - **描述**：Agent Loop 事件输出与消费端解耦
 - **源文件**：`src/agent/event_sink.rs`
 - **功能点**：
@@ -114,7 +113,7 @@
   - 事件类型：chunk / tool_calls / tool_result / done / error / usage / balance / typing
   - `strip_thinking` — 双正则剥离思考块（`🤔 **思考过程**` 与 `<think>…</think>`）
 
-### 1.11 Judge — Jev 判断层（D18，`judge/`）
+### 1.10 Judge — Jev 判断层（D18，`judge/`）
 - **描述**：把高频结构化判断外包给 System One 决策模型，纯增益、非硬依赖
 - **源文件**：`src/judge/mod.rs`、`src/judge/client.rs`、`src/judge/types.rs`
 - **功能点**：
@@ -188,6 +187,15 @@
   - 按日期分片归档到 `compressions/YYYY-MM-DD.jsonl`
   - 记录：时间戳、session ID、round、消息数、token 估算、摘要
   - 摘要截断 500 字符
+
+### 2.7 Secrets 只写不读（`core/secrets.rs`）
+- **描述**：密钥仓库（复用 `<exe_dir>/.env`），值不回显、不进对话上下文，只注入 `run_command` 子进程环境变量
+- **源文件**：`src/core/secrets.rs`（解析 / upsert / remove / list）+ `src/lib.rs` 的 `rhermes secret` 子命令 + `src/tools/builtin.rs`（`run_command` 注入）
+- **功能点**：
+  - CLI：`rhermes secret set <NAME>`（隐藏输入，或 `--value`）/ `list`（只列名字）/ `remove <NAME>`
+  - `.env` 在受保护文件名单（read_file / search_content 等读不到）；`list`/`set` 从不打印值
+  - `run_command` 启动子进程时把 `.env` 键值对注入为环境变量；值只进子进程环境
+  - 支持 `KEY=VALUE`、单/双引号包裹、`#` 注释；`upsert` 保留其它行原样（Unix 下尽量设 0600）
 
 ---
 
@@ -302,6 +310,25 @@
   - `ExtismPlugin` / `SkillMdPlugin` 两种适配器；`plugins/registry.toml` 显式声明（per-plugin 权限）优先，无配置时目录扫描
   - `run_plugin` 内置工具：Agent 直接调用（`__list__` 列出全部）
 
+### 3.7 审批分级（Approval Gate）
+- **描述**：把「工具调用是否放行」从硬拦截升级为按风险分级 + 按来源策略的闸门
+- **源文件**：`src/tools/approval.rs`（风险档 / 决策 / Approver / TuiApprover）；闸门在 `src/tools/dispatcher.rs::execute_tool_call`；配置 `[approval]`；方案与实现记录见 `docs/approval-gate-plan.md`
+- **功能点**：
+  - 风险 4 档：`ReadOnly`（恒放行，不询问）/ `Write` / `Exec` / `Network`；内置工具显式分级表（`builtin_tier`），未知工具（`mcp__*`、Wasm 插件）按 `Exec` 兜底
+  - 策略 `ApprovalMode`：`legacy`（默认，行为同改造前）/ `ask` / `auto` / `deny`；`[approval.origins]` 按来源（session key 前缀：tui / acp / telegram / wechat / wecom / qq）覆盖
+  - `ask`：`TuiApprover` 发 `ApiEvent::ApprovalRequest` → TUI 弹窗（`y` 允许一次 / `a` 本次会话始终允许 / `n`·Esc 拒绝，`timeout_secs` 超时按拒绝，`ask_lock` 串行化）；无审批通道的来源（渠道）默认拒绝
+  - `allow_tools` 列表、`command_allowed_prefixes` 命中不询问
+  - 硬性拦截（危险命令模式 / shell 元字符 / 受保护文件，`check_command_hard`）先于闸门，不可被审批绕过
+  - 来源与审批器挂在 `SessionScope`（`origin` / `approver` / `approval_gate_active`）；`gateway` 一个 dispatcher 服务所有渠道（按 scope 的 origin 选策略）
+
+### 3.8 生命周期钩子（Hooks）
+- **描述**：在工具调用前后执行用户配置的 shell 命令（`[hooks]`）
+- **源文件**：`src/tools/hooks.rs`；闸门位置同 3.7（`execute_tool_call`：审批闸门之后、工具执行前）
+- **功能点**：
+  - `pre_tool_use`：退出码非 0 → 拒绝本次调用（stderr/stdout 摘要回给模型）；`post_tool_use`：只观测 / 记录，失败只告警
+  - 环境变量：`RHERMES_TOOL` / `RHERMES_TOOL_ARGS`（参数 JSON）/ `RHERMES_ORIGIN`；post 另有 `RHERMES_TOOL_OK` / `RHERMES_TOOL_OUTPUT`（前 2000 字符）
+  - Windows `cmd /C`，其它平台 `sh -c`；超时 `timeout_secs`（默认 10s，0 = 不超时）；空脚本 = 不启用
+
 ---
 
 ## 4. API 客户端 (api/)
@@ -371,7 +398,10 @@
   - 聊天区 + 多行输入框（composer）+ 弹出式命令面板三层布局
   - **多行 composer**：字符级光标、中文双宽软折行、>8 行内部滚动、粘贴（bracketed paste，多行不误提交）、输入历史
   - **Shift+Enter / Ctrl+J 换行**，Enter 提交；↑↓ 三级分流（补全选择 → 行间移动 → 历史浏览）
-  - **命令注册表**（24 命令统一管理：本地 19 + Router 5；`/skills` 为 `/skill` 别名，面板不重复显示），未知斜杠命令给相近建议不外发
+  - **命令注册表**（30 命令统一管理：本地 22 + Router 8；`/skills` 为 `/skill` 别名，面板不重复显示），未知斜杠命令给相近建议不外发
+  - **运行中提交排队（Steer 排队）**：`queued_inputs` FIFO——本轮 `Done` / `Error` / 取消收尾 / 命令回复到达后 `drain_queued_input()` 自动发送下一条；`Ctrl+C` 全停并清空排队（提示清空条数）
+  - **审批弹窗（Approval 模式）**：`ApiEvent::ApprovalRequest` → `pending_approval`；`y`/Enter 允许一次，`a` 本次会话始终允许，`n`/Esc 拒绝，`Ctrl+C` 拒绝并取消本轮；等待审批期间不触发「请求停滞」误报
+  - **Router 命令**：`/side <问题>` 旁路提问（读当前上下文快照，非流式、不带工具，不写入主对话）· `/incognito` 隐身（不召回 / 不写记忆）· `/memory forget` 清空本会话作用域记忆
   - **思考流**：`reasoning_content` 独立事件流；运行中显示最近 3 行预览，完成后折叠为思考块；`/thinking` 可开关
   - **Context 折叠查看**：`/bcp` 显示账本状态（估算 token / 折叠块 / 可折叠范围 / 缓存命中率）
   - **命令面板**：输入 `/` 弹出 Codex 风格列表（选中反显、数字直达、▲▼ 滚动指示）
@@ -576,6 +606,9 @@ rhermes mcp import              # 从 .mcp.json 导入
 rhermes config init             # 生成配置模板
 rhermes config check            # 检查配置完整性
 rhermes config save             # 保存带注释配置
+rhermes secret set <NAME>       # 新增/更新密钥（隐藏输入；--value 直接给值）
+rhermes secret list             # 列出密钥名（不显示值）
+rhermes secret remove <NAME>    # 删除密钥
 ```
 
 ---
@@ -597,12 +630,12 @@ rhermes config save             # 保存带注释配置
 | 维度 | 数量 |
 |------|------|
 | 顶层模块 | 14 个目录 + debug.rs / init.rs / lib.rs / main.rs |
-| 代码规模 | 96 个 `.rs` / 57,317 行（v0.8.7，`wc -l` 口径，见 `docs/codegraph.md`） |
+| 代码规模 | 98 个 `.rs` / 60,260 行（2026-12-27，`wc -l` 口径，见 `docs/codegraph.md`） |
 | 内置工具 | 38 个（另 `run_plugin` 条件注册、`wasm_*`、`mcp__*` 动态） |
 | 搜索引擎 | 5 种（Bing/DuckDuckGo/SearXNG/Serper/百度） |
 | 通信通道 | 5 种（TUI/微信/企微/Telegram/QQ）；QQ 官方 Bot 支持群聊 + C2C + 被动回复；Web 通道已随 v0.8.2 删除 |
 | MCP 传输 | 3 种（stdio/SSE/Direct） |
-| 测试 | 静态计数 694 个单测（`src/`）+ 2 集成；`cargo test` 实测 696（694+2），另 3 个 jev 集成测试默认 `#[ignore]` |
+| 测试 | `cargo test` 实测 745 个通过（743 lib 单测 + 2 kb_e2e 集成），另 3 个 jev 集成测试默认 `#[ignore]` |
 | 危险命令黑名单 | 75 条（48 危险模式 + 27 链式绕过） |
 | 学习模式 | 3 种（explore/scaffold/locked） |
 | 代理模式 | 3 种（all/off/auto） |

@@ -12,7 +12,7 @@ DeepSeek API 驱动的终端 AI Agent，Context 折叠账本（可逆压缩）�
 |------|------|
 | `cargo build` | 编译 debug |
 | `cargo build --release` | 编译 release |
-| `cargo test` | 运行全部 696 个测试（694 单测 + 2 集成；另有 3 个 jev 测试需凭证默认忽略） |
+| `cargo test` | 运行全部 745 个测试（743 单测 + 2 集成；另有 3 个 jev 测试需凭证默认忽略） |
 
 ### 应用命令
 
@@ -25,6 +25,7 @@ DeepSeek API 驱动的终端 AI Agent，Context 折叠账本（可逆压缩）�
 | `rhermes mcp setup/list/remove/import` | MCP Server 管理 |
 | `rhermes debug export [session-id]` | 导出调试报告 |
 | `rhermes acp` | ACP Agent 模式（stdio JSON-RPC，被 Zed 等编辑器拉起；D26） |
+| `rhermes secret set/list/remove` | Secrets 只写不读的密钥（.env → run_command 子进程环境变量） |
 
 ## Architecture
 
@@ -37,7 +38,8 @@ src/
 │   ├── config.rs     TOML + .env 配置加载
 │   ├── context.rs    Context 折叠账本 (D23: prefix 冻结 + entries + FoldBlock 可逆折叠)
 │   ├── context_fold.rs  FoldStore 持久化 (blocks.jsonl) + bcp 全局句柄
-│   ├── session_scope.rs 会话作用域 (D26 P2: task-local workspace + Context，全局单例降级为回退)
+│   ├── session_scope.rs 会话作用域 (D26 P2: task-local workspace + Context + origin/approver/approval_gate_active)
+│   ├── secrets.rs    Secrets 只写不读（.env 键值对 → run_command 子进程环境变量）
 │   ├── archive.rs    上下文压缩事件归档 (compressions/YYYY-MM-DD.jsonl)
 │   ├── tool_bootstrap.rs AI 自装工具目录 home/bin + 可选预装 uv/Node.js (D25)
 │   ├── path.rs       PathManager (可移动模式)
@@ -46,8 +48,7 @@ src/
 ├── agent/            智能体逻辑
 │   ├── session.rs    AgentSession (Agent Loop, TUI/Gateway 共用)
 │   ├── router.rs     SessionRouter (按用户分流)
-│   ├── memory.rs     长期记忆 (SQLite+FTS5)
-│   ├── memory_manager.rs   MemoryProvider trait + 多 provider 路由
+│   ├── memory.rs     长期记忆 (SQLite+FTS5 + scope 隔离 + 蒸馏入库 + 召回阈值)
 │   ├── skill.rs      技能引擎 (Markdown 文件)
 │   ├── curator.rs    技能生命周期管理 (active→stale→archived)
 │   ├── repair.rs     Tool-Call 修复流水线 (flatten/scavenge/truncation/storm)
@@ -60,7 +61,9 @@ src/
 │   ├── registry.rs   注册表 (内部可变 RwLock、克隆共享同一工具表、with_fallback 回退链) + Tool trait + 参数定义
 │   ├── builtin.rs    内置工具实现 + kb_* 知识库工具
 │   ├── bcp_tools.rs  上下文折叠四工具 (D23: compress/decompress/search_context/bcp_status)
-│   ├── dispatcher.rs 并行调度器 (parallel-safe vs serial, 按 call_id 对齐)
+│   ├── dispatcher.rs 并行调度器 (parallel-safe vs serial, 按 call_id 对齐) + 审批闸门/hooks 挂点
+│   ├── approval.rs   审批分级（风险 4 档 + 按来源策略 + Approver/TuiApprover）
+│   ├── hooks.rs      生命周期钩子（pre_tool_use / post_tool_use）
 │   ├── office/       Excel(calamine+rust_xlsxwriter) / Word(docx-rs) / PPTX(zip+quick-xml)
 │   ├── search/       多引擎搜索 (duckduckgo/searxng/baidu/bing/serper)
 │   ├── liteparse.rs  文档解析 / 截图 / 复杂度检查
