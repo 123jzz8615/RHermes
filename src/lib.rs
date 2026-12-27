@@ -192,8 +192,33 @@ pub enum CommonCommands {
         #[command(subcommand)]
         command: ConfigCommand,
     },
+    /// 🔑 Secrets：只写不读的密钥（注入 run_command 子进程环境变量，永不回显）
+    Secret {
+        #[command(subcommand)]
+        command: SecretCommand,
+    },
     /// 🔌 ACP Agent 模式（stdio JSON-RPC，被 Zed 等编辑器拉起）
     Acp,
+}
+
+/// Secrets 子命令集（`rhermes secret …`）
+#[derive(Subcommand)]
+pub enum SecretCommand {
+    /// 新增或更新一条密钥（不传 --value 则交互式隐藏输入）
+    Set {
+        /// 变量名（字母/数字/下划线，如 GITHUB_TOKEN）
+        name: String,
+        /// 直接给出值（不推荐：会留在 shell 历史里）；留空则隐藏输入
+        #[arg(long)]
+        value: Option<String>,
+    },
+    /// 列出已保存的密钥名（只列名字，不显示值）
+    List,
+    /// 删除一条密钥
+    Remove {
+        /// 变量名
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -339,6 +364,60 @@ async fn handle_common_command(
         CommonCommands::Acp => {
             if let Err(e) = crate::acp::run().await {
                 eprintln!("[RHermes] ACP 会话结束: {e}");
+            }
+        }
+        CommonCommands::Secret { command } => {
+            let env_path = crate::core::secrets::env_file_path_in(
+                config_path.parent().unwrap_or_else(|| std::path::Path::new(".")),
+            );
+            match command {
+                SecretCommand::Set { name, value } => {
+                    let value = match value {
+                        Some(v) => v,
+                        None => match dialoguer::Password::new()
+                            .with_prompt(format!("输入 {name} 的值（不回显）"))
+                            .interact()
+                        {
+                            Ok(v) => v,
+                            Err(e) => {
+                                eprintln!("[RHermes] 读取输入失败: {e}");
+                                std::process::exit(1);
+                            }
+                        },
+                    };
+                    match crate::core::secrets::upsert_secret(&env_path, &name, &value) {
+                        Ok(is_new) => println!(
+                            "✅ 已{}密钥「{name}」（{}）。run_command 子进程将能读到同名环境变量。",
+                            if is_new { "添加" } else { "更新" },
+                            env_path.display()
+                        ),
+                        Err(e) => {
+                            eprintln!("[RHermes] 保存失败: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                SecretCommand::List => {
+                    let keys = crate::core::secrets::list_secret_keys(&env_path);
+                    if keys.is_empty() {
+                        println!("（未配置任何密钥；用 `rhermes secret set NAME` 添加）");
+                    } else {
+                        println!("已配置的密钥（只列名字，不显示值）:");
+                        for k in keys {
+                            println!("  · {k}");
+                        }
+                    }
+                }
+                SecretCommand::Remove { name } => {
+                    match crate::core::secrets::remove_secret(&env_path, &name) {
+                        Ok(true) => println!("✅ 已删除密钥「{name}」"),
+                        Ok(false) => println!("⚠ 未找到密钥「{name}」"),
+                        Err(e) => {
+                            eprintln!("[RHermes] 删除失败: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
             }
         }
         CommonCommands::Debug { command } => match command {

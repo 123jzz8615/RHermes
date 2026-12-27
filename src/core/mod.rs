@@ -58,5 +58,6 @@ mod context_fold;
 pub mod http_client;
 mod path;
 mod prefix_cache;
+pub mod secrets;
 mod session_scope;
 mod tool_bootstrap;
