@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 use extism::{Function, PTR, UserData, Val};
 
+use crate::core::lock::lock_recover;
+
 /// Host Functions 权限配置
 #[derive(Debug, Clone)]
 pub struct HostAccessConfig {
@@ -149,7 +151,7 @@ pub fn build_host_functions(access: &HostAccessConfig) -> Vec<Function> {
                         return Ok(());
                     }
                 };
-                let cfg = ud.get()?.lock().unwrap().clone();
+                let cfg = lock_recover(&*ud.get()?).clone();
                 match http_get(&cfg, &url) {
                     Ok(body) => write_str(p, outp, &body)?,
                     Err(e) => write_err(p, outp, &e),
@@ -181,7 +183,7 @@ pub fn build_host_functions(access: &HostAccessConfig) -> Vec<Function> {
                         return Ok(());
                     }
                 };
-                let cfg = ud.get()?.lock().unwrap().clone();
+                let cfg = lock_recover(&*ud.get()?).clone();
                 match http_post(&cfg, &url, &content_type, &body) {
                     Ok(resp) => write_str(p, outp, &resp)?,
                     Err(e) => write_err(p, outp, &e),
@@ -207,7 +209,7 @@ pub fn build_host_functions(access: &HostAccessConfig) -> Vec<Function> {
                         return Ok(());
                     }
                 };
-                let cfg = ud.get()?.lock().unwrap().clone();
+                let cfg = lock_recover(&*ud.get()?).clone();
                 match read_allowed_file(&cfg, &path) {
                     Ok(content) => write_str(p, outp, &content)?,
                     Err(e) => write_err(p, outp, &e),
@@ -237,7 +239,7 @@ pub fn build_host_functions(access: &HostAccessConfig) -> Vec<Function> {
                         return Ok(());
                     }
                 };
-                let cfg = ud.get()?.lock().unwrap().clone();
+                let cfg = lock_recover(&*ud.get()?).clone();
                 match write_allowed_file(&cfg, &path, &content) {
                     Ok(n) => {
                         let json = serde_json::json!({ "success": true, "bytes_written": n });
@@ -266,7 +268,7 @@ pub fn build_host_functions(access: &HostAccessConfig) -> Vec<Function> {
                         return Ok(());
                     }
                 };
-                let cfg = ud.get()?.lock().unwrap().clone();
+                let cfg = lock_recover(&*ud.get()?).clone();
                 match exec_command(&cfg, &cmd) {
                     Ok(result) => write_str(p, outp, &result)?,
                     Err(e) => write_err(p, outp, &e),

@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::core::lock::lock_recover;
+
 /// QQ Bot API 客户端
 pub struct QqApi {
     client: reqwest::Client,
@@ -127,7 +129,7 @@ impl QqApi {
     pub async fn get_token(&self) -> Result<String, QqError> {
         // 检查缓存
         {
-            let cache = self.token_cache.lock().unwrap();
+            let cache = lock_recover(&self.token_cache);
             if let Some(ref tc) = *cache {
                 if tc.expires_at > Instant::now() + Duration::from_secs(60) {
                     return Ok(tc.token.clone());
@@ -159,7 +161,7 @@ impl QqApi {
 
         // 更新缓存
         {
-            let mut cache = self.token_cache.lock().unwrap();
+            let mut cache = lock_recover(&self.token_cache);
             *cache = Some(TokenCache {
                 token: token.clone(),
                 expires_at,

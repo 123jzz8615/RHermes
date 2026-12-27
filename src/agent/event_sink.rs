@@ -10,6 +10,7 @@ use async_trait::async_trait;
 
 use crate::api::{ApiEvent, ToolCallData, Usage};
 use crate::channel::ChannelManager;
+use crate::core::lock::lock_recover;
 
 /// Agent 事件消费者
 #[async_trait]
@@ -137,7 +138,7 @@ impl ChannelSink {
 
     async fn flush_buffer(&self) {
         let text = {
-            let mut buf = self.buffer.lock().unwrap();
+            let mut buf = lock_recover(&self.buffer);
             if buf.is_empty() {
                 return;
             }
