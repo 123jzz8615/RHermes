@@ -358,6 +358,55 @@ impl SessionRouter {
             return;
         }
 
+        // 拦截 /incognito：切换本会话隐身模式（不召回、不写记忆、不蒸馏）
+        if matches_command(&inbound.content, "/incognito") {
+            let msg = match self.sessions.get_mut(&key) {
+                Some(session) => {
+                    if session.toggle_incognito() {
+                        "🔏 隐身模式已开启：本会话不召回、不写入记忆".to_string()
+                    } else {
+                        "🔓 隐身模式已关闭：恢复正常记忆读写".to_string()
+                    }
+                }
+                None => "当前还没有会话，先发一条消息再用 /incognito".to_string(),
+            };
+            self.reply_to_channel(&inbound.channel, &inbound.chat_id, &msg)
+                .await;
+            return;
+        }
+
+        // 拦截 /memory：记忆管理（/memory forget 清空本会话作用域的记忆）
+        if matches_command(&inbound.content, "/memory") {
+            let arg = inbound
+                .content
+                .trim()
+                .strip_prefix("/memory")
+                .unwrap_or("")
+                .trim();
+            let msg = if arg == "forget" {
+                let scope = self
+                    .sessions
+                    .get(&key)
+                    .map(|s| s.memory_scope())
+                    .unwrap_or_else(|| key.clone());
+                match self.memory.clone() {
+                    Some(mem) => match mem.lock() {
+                        Ok(mut m) => match m.delete_by_scope(&scope) {
+                            Ok(n) => format!("🧹 已清空本会话作用域（{scope}）的记忆：{n} 条"),
+                            Err(e) => format!("⚠ 清空记忆失败: {e}"),
+                        },
+                        Err(e) => format!("⚠ 记忆库锁失败: {e}"),
+                    },
+                    None => "⚠ 记忆系统未启用".to_string(),
+                }
+            } else {
+                "用法: /memory forget — 清空本会话作用域的记忆".to_string()
+            };
+            self.reply_to_channel(&inbound.channel, &inbound.chat_id, &msg)
+                .await;
+            return;
+        }
+
         // 拦截知识库学习模式命令（Gateway 模式，全通道）
         // /learn 进入/续学/文件建库；/stop 退出并总结。会话级 kb_mode 由 AgentSession 持有。
         {
@@ -424,6 +473,30 @@ impl SessionRouter {
         // 处理消息
         if let Some(session) = self.sessions.get_mut(&key) {
             session.handle_message(&inbound.content).await;
+
+            // 渠道会话消息落盘（session_messages 表）：此前只有 TUI 存。
+            // TUI 自己有保存路径（用 TUI 的 session_id），这里只为非 tui 渠道写（session key 作 id）。
+            if inbound.channel != "tui" {
+                if let Some(mem) = self.memory.clone() {
+                    let ctx = session.context_handle();
+                    let msgs: Vec<crate::tui::Message> = match ctx.lock() {
+                        Ok(g) => g.messages(),
+                        Err(p) => p.into_inner().messages(),
+                    }
+                    .into_iter()
+                    .map(|m| crate::tui::Message {
+                        role: m.role,
+                        content: m.content,
+                        tool_output: None,
+                    })
+                    .collect();
+                    if let Ok(m) = mem.lock() {
+                        if let Err(e) = m.save_session_messages(&key, &msgs) {
+                            tracing::warn!("渠道会话消息落盘失败: {e}");
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1838,5 +1911,145 @@ mod tests {
         assert!(captured.lock().unwrap().is_empty(), "不应发请求");
         let rep = replies.lock().unwrap();
         assert!(rep.iter().any(|t| t.contains("用法")), "应回复用法: {rep:?}");
+    }
+
+    // ---- /incognito · /memory forget · 渠道会话消息落盘 ----
+
+    #[tokio::test]
+    async fn incognito_toggles_session_and_replies() {
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut router = side_router(captured.clone(), replies.clone());
+
+        // 无会话时提示先发消息
+        router
+            .dispatch(InboundMessage::new("test", "u9", "/incognito"))
+            .await;
+        assert!(replies
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.contains("还没有会话")));
+
+        // 建会话后切换
+        router
+            .dispatch(InboundMessage::new("test", "u9", "你好"))
+            .await;
+        replies.lock().unwrap().clear();
+
+        router
+            .dispatch(InboundMessage::new("test", "u9", "/incognito"))
+            .await;
+        assert!(router.sessions.get("test:u9").unwrap().is_incognito());
+        assert!(replies
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.contains("隐身模式已开启")));
+
+        router
+            .dispatch(InboundMessage::new("test", "u9", "/incognito"))
+            .await;
+        assert!(!router.sessions.get("test:u9").unwrap().is_incognito());
+        assert!(replies
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.contains("隐身模式已关闭")));
+    }
+
+    #[tokio::test]
+    async fn memory_forget_clears_current_scope_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mem = Arc::new(std::sync::Mutex::new(
+            crate::agent::MemorySystem::open(tmp.path().join("mem.db")).unwrap(),
+        ));
+        mem.lock()
+            .unwrap()
+            .remember_scoped("forgettable token alpha", &[], "rhermes", "test:u5")
+            .unwrap();
+        mem.lock()
+            .unwrap()
+            .remember_scoped("keep token alpha", &[], "rhermes", "other:1")
+            .unwrap();
+        let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut channel_mgr = ChannelManager::new();
+        channel_mgr.register(Arc::new(RecordingChannel(replies.clone())));
+        let mut router = SessionRouter::new(
+            None,
+            Some(mem.clone()),
+            None,
+            Arc::new(SideSpyTransport {
+                captured: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }),
+            Arc::new(channel_mgr),
+            &spy_session_config(),
+            "test prompt".into(),
+            None,
+            std::path::PathBuf::from("Z:\\__rhermes_no_such_config__.toml"),
+        );
+
+        router
+            .dispatch(InboundMessage::new("test", "u5", "/memory forget"))
+            .await;
+        {
+            let rep = replies.lock().unwrap();
+            assert!(
+                rep.iter().any(|t| t.contains("已清空") && t.contains("1 条")),
+                "应回复清空条数: {rep:?}"
+            );
+        }
+        assert!(mem
+            .lock()
+            .unwrap()
+            .search_scoped("test:u5", "forgettable", 10)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            mem.lock()
+                .unwrap()
+                .search_scoped("other:1", "keep", 10)
+                .unwrap()
+                .len(),
+            1,
+            "其他作用域的记忆不应被清"
+        );
+    }
+
+    #[tokio::test]
+    async fn channel_session_messages_are_persisted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mem = Arc::new(std::sync::Mutex::new(
+            crate::agent::MemorySystem::open(tmp.path().join("mem.db")).unwrap(),
+        ));
+        let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut channel_mgr = ChannelManager::new();
+        channel_mgr.register(Arc::new(RecordingChannel(replies.clone())));
+        let mut router = SessionRouter::new(
+            None,
+            Some(mem.clone()),
+            None,
+            Arc::new(SideSpyTransport {
+                captured: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }),
+            Arc::new(channel_mgr),
+            &spy_session_config(),
+            "test prompt".into(),
+            None,
+            std::path::PathBuf::from("Z:\\__rhermes_no_such_config__.toml"),
+        );
+
+        router
+            .dispatch(InboundMessage::new("test", "u6", "remember me question"))
+            .await;
+        let msgs = mem
+            .lock()
+            .unwrap()
+            .load_session_messages("test:u6")
+            .unwrap();
+        assert!(
+            msgs.iter().any(|m| m.content.contains("remember me question")),
+            "渠道会话消息应落盘: {msgs:?}"
+        );
     }
 }

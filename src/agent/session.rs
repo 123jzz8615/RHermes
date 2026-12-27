@@ -171,6 +171,8 @@ pub struct AgentSession {
     recall_note: Option<String>,
     /// 记忆作用域（None = 取 session_id；Router 分配的 `channel:chat_id` 即用户身份）
     memory_scope: Option<String>,
+    /// 隐身模式（/incognito）：本会话不召回记忆、不写入记忆（蒸馏/自动提炼都跳过）
+    incognito: bool,
 }
 
 impl AgentSession {
@@ -240,7 +242,19 @@ impl AgentSession {
             approver: None,
             recall_note: None,
             memory_scope: None,
+            incognito: false,
         }
+    }
+
+    /// 是否处于隐身模式（/incognito）
+    pub fn is_incognito(&self) -> bool {
+        self.incognito
+    }
+
+    /// 切换隐身模式，返回切换后的状态
+    pub fn toggle_incognito(&mut self) -> bool {
+        self.incognito = !self.incognito;
+        self.incognito
     }
 
     /// 记忆作用域：默认取 session_id（Router 分配的 `channel:chat_id` 即用户身份）；
@@ -413,7 +427,8 @@ impl AgentSession {
         // 2c. 记忆召回（每回合一次，限定本会话作用域 —— 多用户不串记忆）
         // 召回结果不写进 log（此前 push_to_log 会在历史里永久占位）：
         // 存到 recall_note，构造请求时临时附在末尾（不占历史/折叠/缓存前缀）。
-        if let Some(ref mem) = self.memory {
+        // 隐身模式（/incognito）下不召回。
+        if let (false, Some(mem)) = (self.incognito, &self.memory) {
             if let Ok(mem_lock) = mem.lock() {
                 let scope = self.memory_scope();
                 if let Ok(results) = mem_lock.search_scoped(&scope, user_msg, 5) {
@@ -1063,32 +1078,53 @@ impl AgentSession {
                 self.lock_context()
                     .push_to_log(Message::new(crate::tui::Role::Assistant, &final_text));
             }
-            // 6a. 记忆写入（写入本会话作用域：channel:chat_id）
-            if !final_text.is_empty() && !user_msg.is_empty() {
-                if let Some(ref mem) = self.memory {
-                    if let Ok(mut mem_lock) = mem.lock() {
-                        let tags = vec!["auto", "conversation"];
-                        let scope = self.memory_scope();
-                        match mem_lock.remember_scoped(
-                            &format!("【问题】{}\n【回答】{}", user_msg, final_text),
-                            &tags,
-                            "rhermes",
-                            &scope,
-                        ) {
-                            Ok(id) => {
-                                tracing::debug!("记忆已写入 (id={id})");
-                                // 每 100 条自动落库做一次保留上限清理，防止
-                                // SQLite/FTS 随会话无限膨胀；只清 auto 标签，
-                                // 不动 memory 工具写入的长期记忆。
-                                if id % 100 == 0 {
-                                    if let Err(e) = mem_lock.prune_tagged_working("auto", 2000) {
-                                        tracing::warn!("自动记忆清理失败: {e}");
+            // 6a. 记忆写入（提炼后入库：LLM 蒸馏成一句 → SQLite）
+            // 此前是每轮把【问题】【回答】原样入库（= 聊天记录）；现在改为
+            // 后台蒸馏：值得记才写一条「陈述句」，不值得（NONE）不写。
+            // 隐身模式（/incognito）下跳过。
+            if !self.incognito && !final_text.is_empty() && !user_msg.is_empty() {
+                if let Some(mem) = self.memory.clone() {
+                    let mem_msg = user_msg.to_string();
+                    let mem_text = final_text.clone();
+                    let mem_transport = self.transport.clone();
+                    let scope = self.memory_scope();
+                    let config = crate::tools::get_global_config();
+                    tokio::spawn(async move {
+                        if let Some(cfg) = config {
+                            if let Some(distilled) = crate::agent::distill_memory(
+                                &mem_msg,
+                                &mem_text,
+                                &cfg,
+                                mem_transport,
+                            )
+                            .await
+                            {
+                                if let Ok(mut mem_lock) = mem.lock() {
+                                    let tags = vec!["auto", "distilled"];
+                                    match mem_lock.remember_scoped(
+                                        &distilled, &tags, "rhermes", &scope,
+                                    ) {
+                                        Ok(id) => {
+                                            tracing::debug!(
+                                                "蒸馏记忆已写入 (id={id}, scope={scope}): {distilled}"
+                                            );
+                                            // 每 100 条自动落库做一次保留上限清理，防止
+                                            // SQLite/FTS 随会话无限膨胀；只清 auto 标签，
+                                            // 不动 memory 工具写入的长期记忆。
+                                            if id % 100 == 0 {
+                                                if let Err(e) =
+                                                    mem_lock.prune_tagged_working("auto", 2000)
+                                                {
+                                                    tracing::warn!("自动记忆清理失败: {e}");
+                                                }
+                                            }
+                                        }
+                                        Err(e) => tracing::warn!("记忆写入失败: {e}"),
                                     }
                                 }
                             }
-                            Err(e) => tracing::warn!("记忆写入失败: {e}"),
                         }
-                    }
+                    });
                 }
             }
             // 6b. 自动技能提炼
@@ -1119,8 +1155,9 @@ impl AgentSession {
                     }
                 });
             }
-            // 6b2. 自动记忆提炼
-            if memory_nudge_interval > 0
+            // 6b2. 自动记忆提炼（隐身模式跳过）
+            if !self.incognito
+                && memory_nudge_interval > 0
                 && round % memory_nudge_interval == 0
                 && !final_text.is_empty()
             {
@@ -2603,6 +2640,41 @@ mod recall_tests {
         assert!(
             !log.iter().any(|m| m.content.contains("【相关记忆】")),
             "召回注入不应写入 log"
+        );
+    }
+
+    /// 隐身模式：不召回记忆
+    #[tokio::test]
+    async fn test_incognito_skips_recall() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mem = Arc::new(Mutex::new(
+            MemorySystem::open(tmp.path().join("memory.db")).unwrap(),
+        ));
+        mem.lock()
+            .unwrap()
+            .remember_scoped("recallword incognito case", &[], "rhermes", "chat:9")
+            .unwrap();
+        let captured = Arc::new(StdMutex::new(Vec::new()));
+        let transport = Arc::new(CaptureTransport {
+            captured: Arc::clone(&captured),
+        });
+        let mut session = AgentSession::new(
+            "chat:9".to_string(),
+            "你是测试助手".to_string(),
+            None,
+            Some(mem),
+            None,
+            transport,
+            Arc::new(SilentSink),
+            recall_test_config(),
+            None,
+        );
+        assert!(session.toggle_incognito(), "应切到隐身");
+        session.handle_message("recallword").await;
+        let caps = captured.lock().unwrap();
+        assert!(
+            !caps[0].iter().any(|m| m.content.contains("【相关记忆】")),
+            "隐身模式下不应召回记忆"
         );
     }
 }

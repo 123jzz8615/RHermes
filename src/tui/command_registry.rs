@@ -229,6 +229,18 @@ static REGISTRY: &[CommandEntry] = &[
         description: "旁路提问：带当前上下文问一个支线问题（不写入主对话）",
         source: CommandSource::Router,
     },
+    CommandEntry {
+        name: "/incognito",
+        aliases: &[],
+        description: "隐身模式：本会话不召回、不写入记忆（开/关）",
+        source: CommandSource::Router,
+    },
+    CommandEntry {
+        name: "/memory",
+        aliases: &[],
+        description: "记忆管理（/memory forget 清空本会话作用域的记忆）",
+        source: CommandSource::Router,
+    },
 ];
 
 // ---------------------------------------------------------------------------
@@ -360,9 +372,9 @@ mod tests {
     #[test]
     fn test_registry_shape() {
         let cmds = commands();
-        // Local 22 + Router 6 = 28 项（/skills 是 /skill 别名，/bcp 查折叠状态，
-        // /tools 查工具下发规则，/new 开新会话，/side 旁路提问）
-        assert_eq!(cmds.len(), 28);
+        // Local 22 + Router 8 = 30 项（/skills 是 /skill 别名，/bcp 查折叠状态，
+        // /tools 查工具下发规则，/new 开新会话，/side 旁路提问，/incognito 隐身，/memory 记忆管理）
+        assert_eq!(cmds.len(), 30);
         let local = cmds
             .iter()
             .filter(|e| e.source == CommandSource::Local)
@@ -372,7 +384,7 @@ mod tests {
             .filter(|e| e.source == CommandSource::Router)
             .count();
         assert_eq!(local, 22);
-        assert_eq!(router, 6);
+        assert_eq!(router, 8);
         for e in cmds {
             assert!(e.name.starts_with('/'), "命令名应带 / 前缀: {}", e.name);
             assert!(!e.description.is_empty(), "{} 缺少描述", e.name);

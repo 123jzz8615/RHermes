@@ -5029,16 +5029,18 @@ mod tests {
     #[test]
     fn test_palette_space_after_command_enter_completes_only() {
         let (mut app, mut rx) = test_router_app();
-        // 输入 "/m"（唯一匹配自动补全为 /model），再敲空格（面板仍显示 /model）
+        // 输入 "/me"（/m 有 /model 与 /memory 两个候选；/me 唯一匹配 → 自动补全为 /memory），
+        // 再敲空格（面板仍显示 /memory）
         app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
         app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
-        assert_eq!(app.composer.text(), "/model");
+        app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+        assert_eq!(app.composer.text(), "/memory");
         app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
-        assert_eq!(app.composer.text(), "/model ");
-        assert_eq!(app.cmd_suggestions, vec!["/model"]);
+        assert_eq!(app.composer.text(), "/memory ");
+        assert_eq!(app.cmd_suggestions, vec!["/memory"]);
         // Enter：命令后空格 → 只补全（去掉尾空格）、不提交
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert_eq!(app.composer.text(), "/model", "命令后空格 + Enter 应只补全不提交");
+        assert_eq!(app.composer.text(), "/memory", "命令后空格 + Enter 应只补全不提交");
         assert!(rx.try_recv().is_err(), "不应外发");
         assert!(app.input_history.is_empty());
     }

@@ -148,6 +148,9 @@ pub struct MemoryEntry {
 /// 历史数据迁移时旧条目（scope = ''）归属的默认作用域（旧版单用户 TUI 形态）
 pub const TUI_SCOPE: &str = "tui:local";
 
+/// 召回相对阈值：相关度低于最佳命中这个比例的结果丢弃（0.25 = 只保留 ≥25% 最佳相关度的）
+pub const RECALL_RELATIVE_FLOOR: f64 = 0.25;
+
 /// 读取 memories 目录下的 USER.md / MEMORY.md，拼成系统提示词里的记忆段
 ///
 /// TUI 与 Gateway 共用（此前只有 TUI 注入 —— 渠道会话看不到文件型记忆）。
@@ -528,61 +531,71 @@ impl MemorySystem {
             .collect::<Vec<_>>()
             .join(" ");
 
-        // 优先 jieba_query（simple 扩展），失败回退 sanitize 后的裸 MATCH
+        // 多取一倍候选（limit*2）给「相对阈值 + access_count 加权」后筛掉再截断
+        let fetch_limit = (limit.saturating_mul(2)).max(limit) as i64;
+
+        // 优先 jieba_query（simple 扩展），失败回退 sanitize 后的裸 MATCH；
+        // 第 10 列 bm25(memories_fts) 用于相关度阈值与排序（越小越相关，负数）
         let (jieba_sql, plain_sql) = if scope.is_some() {
             (
                 "SELECT m.id, m.memory_type, m.content, m.tags, m.project,
-                        m.created_at, m.last_accessed, m.access_count, m.scope
+                        m.created_at, m.last_accessed, m.access_count, m.scope,
+                        bm25(memories_fts) AS bm25_score
                  FROM memories_fts f
                  JOIN memories m ON f.rowid = m.id
                  WHERE memories_fts MATCH jieba_query(?1) AND m.scope = ?3
-                 ORDER BY rank
+                 ORDER BY bm25_score ASC
                  LIMIT ?2",
                 "SELECT m.id, m.memory_type, m.content, m.tags, m.project,
-                        m.created_at, m.last_accessed, m.access_count, m.scope
+                        m.created_at, m.last_accessed, m.access_count, m.scope,
+                        bm25(memories_fts) AS bm25_score
                  FROM memories_fts f
                  JOIN memories m ON f.rowid = m.id
                  WHERE memories_fts MATCH ?1 AND m.scope = ?3
-                 ORDER BY rank
+                 ORDER BY bm25_score ASC
                  LIMIT ?2",
             )
         } else {
             (
                 "SELECT m.id, m.memory_type, m.content, m.tags, m.project,
-                        m.created_at, m.last_accessed, m.access_count, m.scope
+                        m.created_at, m.last_accessed, m.access_count, m.scope,
+                        bm25(memories_fts) AS bm25_score
                  FROM memories_fts f
                  JOIN memories m ON f.rowid = m.id
                  WHERE memories_fts MATCH jieba_query(?1)
-                 ORDER BY rank
+                 ORDER BY bm25_score ASC
                  LIMIT ?2",
                 "SELECT m.id, m.memory_type, m.content, m.tags, m.project,
-                        m.created_at, m.last_accessed, m.access_count, m.scope
+                        m.created_at, m.last_accessed, m.access_count, m.scope,
+                        bm25(memories_fts) AS bm25_score
                  FROM memories_fts f
                  JOIN memories m ON f.rowid = m.id
                  WHERE memories_fts MATCH ?1
-                 ORDER BY rank
+                 ORDER BY bm25_score ASC
                  LIMIT ?2",
             )
         };
         let stmts: [&str; 2] = [jieba_sql, plain_sql];
 
-        let mut entries: Vec<MemoryEntry> = Vec::new();
+        let mut scored: Vec<(MemoryEntry, f64)> = Vec::new();
         for sql in &stmts {
             let Ok(mut stmt) = self.db.prepare(sql) else {
                 continue; // jieba_query 不存在（扩展未加载）→ 落到下一条兜底 SQL
             };
             let rows = match scope {
-                Some(s) => stmt.query_map(params![safe_q, limit as i64, s], Self::map_entry),
-                None => stmt.query_map(params![safe_q, limit as i64], Self::map_entry),
+                Some(s) => stmt.query_map(params![safe_q, fetch_limit, s], Self::map_scored),
+                None => stmt.query_map(params![safe_q, fetch_limit], Self::map_scored),
             };
             match rows {
                 Ok(iter) => {
-                    entries = iter.filter_map(|r| r.ok()).collect();
+                    scored = iter.filter_map(|r| r.ok()).collect();
                     break; // 执行成功即以该层结果为准（jieba 命中或零命中都不再降级）
                 }
                 Err(_) => continue, // 执行异常（扩展中途失效等）→ 试兜底 SQL
             }
         }
+
+        let mut entries: Vec<MemoryEntry> = Self::rank_scored(scored, limit);
 
         // 中文兜底：simple 扩展不可用时 unicode61 把整段中文当一个 token（中文查询 0 命中）。
         // FTS 零命中且查询含非 ASCII 字符 → 退回 LIKE 子串匹配（全表扫，个人库可接受）。
@@ -623,6 +636,34 @@ impl MemorySystem {
         }
 
         Ok(entries)
+    }
+
+    /// 对 bm25 命中的 `(entry, bm25)` 做阈值过滤 + 排序：
+    ///
+    /// - 相关度 `rel = -bm25`（越大越相关；bm25 为负值）
+    /// - 相对阈值：`rel` 明显弱于最佳命中（`< best * RECALL_RELATIVE_FLOOR`）→ 丢弃
+    /// - 最终分 = `rel + 0.05 * ln(1 + access_count)`（访问频次作小幅加权）
+    /// - 按最终分降序取前 `limit` 条
+    fn rank_scored(scored: Vec<(MemoryEntry, f64)>, limit: usize) -> Vec<MemoryEntry> {
+        if scored.is_empty() {
+            return Vec::new();
+        }
+        let best = scored.iter().map(|(_, b)| -b).fold(0.0_f64, f64::max);
+        let floor = best * RECALL_RELATIVE_FLOOR;
+        let mut kept: Vec<(MemoryEntry, f64)> = scored
+            .into_iter()
+            .filter(|(_, b)| -b >= floor)
+            .map(|(e, b)| {
+                let rel = -b;
+                let final_score = rel + 0.05 * ((1 + e.access_count) as f64).ln();
+                (e, final_score)
+            })
+            .collect();
+        kept.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        kept.into_iter().take(limit).map(|(e, _)| e).collect()
     }
 
     /// 按类型列出记忆
@@ -718,6 +759,21 @@ impl MemorySystem {
         Ok(true)
     }
 
+    /// 删除某作用域的全部记忆（`/memory forget`）；返回删除条数，并重建 FTS 索引
+    pub fn delete_by_scope(&mut self, scope: &str) -> Result<usize, MemoryError> {
+        let n = self
+            .db
+            .execute("DELETE FROM memories WHERE scope = ?1", params![scope])
+            .map_err(MemoryError::Execute)?;
+        if n > 0 {
+            // 外部内容表：删完行后整体 rebuild 索引，保证不残留旧索引条目
+            let _ = self
+                .db
+                .execute_batch("INSERT INTO memories_fts(memories_fts) VALUES('rebuild');");
+        }
+        Ok(n)
+    }
+
     // ---- 统计 ----
 
     /// 记忆总数
@@ -738,6 +794,12 @@ impl MemorySystem {
     }
 
     // ---- 辅助 ----
+
+    /// 带 bm25 分值的行映射（第 10 列；search_in_scope 的排序查询专用）
+    fn map_scored(row: &rusqlite::Row) -> rusqlite::Result<(MemoryEntry, f64)> {
+        let bm25: f64 = row.get(9)?;
+        Ok((Self::map_entry(row)?, bm25))
+    }
 
     fn map_entry(row: &rusqlite::Row) -> rusqlite::Result<MemoryEntry> {
         let tags_str: String = row.get(3)?;
@@ -1483,5 +1545,57 @@ mod tests {
         let section = memory_md_section(dir.path());
         assert!(!section.contains("持久记忆"), "空白 USER.md 不应成段: {section}");
         assert!(section.contains("笔记记忆"));
+    }
+
+    // ---- 召回：相关度阈值 + access_count 加权 ----
+
+    #[test]
+    fn test_ranking_prefers_more_accessed_when_relevance_equal() {
+        let (_tmp, mut ms) = setup_memory();
+        ms.remember_scoped("rankword alpha document", &[], "rhermes", "chat:1").unwrap();
+        let id_b = ms
+            .remember_scoped("rankword beta document", &[], "rhermes", "chat:1")
+            .unwrap();
+        // 未访问前：顺序由 bm25 决定（两文档等长同词频 → 平手）
+        let first = ms.search_scoped("chat:1", "rankword", 10).unwrap();
+        assert_eq!(first.len(), 2);
+        // 给 beta 刷访问次数 → 加权后应排到前面
+        for _ in 0..30 {
+            let _ = ms.get(id_b).unwrap();
+        }
+        let after = ms.search_scoped("chat:1", "rankword", 10).unwrap();
+        assert!(after[0].content.contains("beta"), "access_count 高者应排前: {:?}", after.iter().map(|e| &e.content).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn test_recall_relative_threshold_drops_weak_matches() {
+        let (_tmp, mut ms) = setup_memory();
+        ms.remember_scoped("zebraword zebraword zebraword", &[], "rhermes", "chat:1").unwrap();
+        let long = format!("zebraword {}", "filler ".repeat(80));
+        ms.remember_scoped(&long, &[], "rhermes", "chat:1").unwrap();
+        for i in 0..3 {
+            ms.remember_scoped(&format!("unrelated document number {i}"), &[], "rhermes", "chat:1")
+                .unwrap();
+        }
+        let hits = ms.search_scoped("chat:1", "zebraword", 10).unwrap();
+        assert!(hits.len() >= 1, "至少应有强命中");
+        assert!(
+            hits.iter().all(|e| e.content.contains("zebraword zebraword zebraword")),
+            "明显弱于最佳命中的长文档应被相对阈值筛掉: {:?}",
+            hits.iter().map(|e| e.content.chars().take(40).collect::<String>()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn test_delete_by_scope_only_clears_that_scope() {
+        let (_tmp, mut ms) = setup_memory();
+        ms.remember_scoped("scopeone remember me", &[], "rhermes", "chat:1").unwrap();
+        ms.remember_scoped("scopetwo remember me", &[], "rhermes", "chat:2").unwrap();
+        let n = ms.delete_by_scope("chat:1").unwrap();
+        assert_eq!(n, 1);
+        assert!(ms.search_scoped("chat:1", "scopeone", 10).unwrap().is_empty());
+        assert_eq!(ms.search_scoped("chat:2", "scopetwo", 10).unwrap().len(), 1);
+        // 再删一次 → 0
+        assert_eq!(ms.delete_by_scope("chat:1").unwrap(), 0);
     }
 }

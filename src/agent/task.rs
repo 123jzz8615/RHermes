@@ -386,6 +386,81 @@ pub async fn auto_refine_memory(
     }
 }
 
+// ---------------------------------------------------------------------------
+// 记忆蒸馏（提炼后入库）
+// ---------------------------------------------------------------------------
+
+/// 解析蒸馏结果：去引号/空白；NONE / 空 / 过短 → None；取首行并截到 200 字
+pub fn parse_distilled(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    // 剥掉常见的包裹引号
+    let t = t
+        .trim_matches(|c| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’' | '「' | '」'))
+        .trim();
+    if t.is_empty() {
+        return None;
+    }
+    let first = t.lines().next().unwrap_or("").trim();
+    let upper = first.to_uppercase();
+    if upper.starts_with("NONE") || first.starts_with("无需") || first.starts_with("没有值得") {
+        return None;
+    }
+    if first.chars().count() < 4 {
+        return None;
+    }
+    let count = first.chars().count();
+    let mut out: String = first.chars().take(200).collect();
+    if count > 200 {
+        out.push('…');
+    }
+    Some(out)
+}
+
+/// 记忆蒸馏：把一轮对话提炼成一条可跨会话复用的记忆（单次 LLM 调用，无工具）
+///
+/// 返回 `Some(陈述句)` 表示值得入库；`None` 表示不值得记（模型答 NONE / 空 / 调用失败）。
+/// 取代此前「每轮把【问题】【回答】原样入库」的写法。
+pub async fn distill_memory(
+    user_msg: &str,
+    assistant_msg: &str,
+    config: &Config,
+    transport: Arc<dyn Transport>,
+) -> Option<String> {
+    let system_prompt = format!(
+        "你是记忆提炼助手。判断下面这轮对话是否包含值得跨会话复用的事实、偏好、结论或踩坑。\n\
+         规则：\n\
+         1. 值得：只输出一条不超过 80 字的中文陈述句（陈述事实；不要复述问答原文，不要写「问题/回答」标签）\n\
+         2. 不值得：只输出 NONE\n\
+         3. 不要编造，不要客套，不要解释\n\n\
+         对话：\n用户: {user_msg}\n助手: {assistant_msg}"
+    );
+    let request = ChatRequest {
+        model: config.api.model.clone(),
+        messages: vec![crate::api::ApiMessage {
+            role: "system".into(),
+            content: system_prompt,
+            tool_calls: None,
+            tool_call_id: None,
+        }],
+        stream: false,
+        max_tokens: Some(120),
+        temperature: None,
+        tools: None,
+        reasoning_effort: None,
+    };
+    match transport.chat(request).await {
+        Ok(resp) => resp
+            .choices
+            .first()
+            .and_then(|c| c.message.content.clone())
+            .and_then(|text| parse_distilled(&text)),
+        Err(e) => {
+            tracing::debug!("记忆蒸馏失败（忽略）: {e}");
+            None
+        }
+    }
+}
+
 /// 并行运行多个子 Agent
 ///
 /// 所有子 Agent 同时启动，等待全部完成后返回结果。
@@ -517,5 +592,30 @@ mod tests {
             "应返回最终文本: {}",
             result.output
         );
+    }
+
+    #[test]
+    fn test_parse_distilled_rules() {
+        assert_eq!(
+            parse_distilled("用户偏好简洁回复").as_deref(),
+            Some("用户偏好简洁回复")
+        );
+        assert_eq!(
+            parse_distilled("\"项目使用 Rust 2024 edition\"").as_deref(),
+            Some("项目使用 Rust 2024 edition")
+        );
+        assert_eq!(parse_distilled("NONE"), None);
+        assert_eq!(parse_distilled("none."), None);
+        assert_eq!(parse_distilled("   "), None);
+        assert_eq!(parse_distilled("无需记录"), None);
+        // 多行只取首行
+        assert_eq!(
+            parse_distilled("记忆点一行\n解释更多").as_deref(),
+            Some("记忆点一行")
+        );
+        // 太长截断到 200 + …
+        let long = "长".repeat(300);
+        let out = parse_distilled(&long).unwrap();
+        assert_eq!(out.chars().count(), 201);
     }
 }
