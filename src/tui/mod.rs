@@ -299,8 +299,8 @@ pub struct App {
     stall_warned: bool,
     /// 用户是否主动离开底部（离开后新内容不自动跟随）
     user_scrolled: bool,
-    /// P4d：本轮运行期"上一轮仍在进行中"提示是否已发过（防 Enter 连打刷屏）
-    running_hint_shown: bool,
+    /// 运行中提交的消息队列（FIFO；本轮结束后自动按序发送，不再丢弃用户输入）
+    queued_inputs: std::collections::VecDeque<String>,
     /// 通道入站消息发送端（当通过 Channel 驱动时设置）
     channel_inbound_tx: Option<tokio::sync::mpsc::UnboundedSender<InboundMessage>>,
     /// 外部通道入站消息接收端（仅用于显示通知，实际处理由后台 SessionRouter 完成）
@@ -488,7 +488,7 @@ impl App {
             response_start: None,
             stall_warned: false,
             user_scrolled: false,
-            running_hint_shown: false,
+            queued_inputs: std::collections::VecDeque::new(),
             channel_inbound_tx: None,
             inbound_rx: None,
             thinking_buffer: String::new(),
@@ -990,6 +990,8 @@ impl App {
                         !(m.role == Role::System
                             && (m.content.starts_with("⏳") || m.content.starts_with("🔧")))
                     });
+                    // 被取消的本轮收尾后：若有排队消息则继续发下一条
+                    self.drain_queued_input();
                 }
                 continue;
             }
@@ -1044,6 +1046,8 @@ impl App {
                     self.running = false;
                     // 本轮已结束：残留的审批弹窗（如已超时/已取消）一并清掉
                     self.clear_pending_approval();
+                    // Steer 排队：本轮结束后自动发送队列里的下一条
+                    self.drain_queued_input();
                     if !self.user_scrolled {
                         self.scroll_offset = 0;
                     }
@@ -1172,6 +1176,8 @@ impl App {
                     self.running = false;
                     // 本轮已结束：残留的审批弹窗（如已超时）一并清掉
                     self.clear_pending_approval();
+                    // Steer 排队：本轮出错结束后仍把排队消息发出去
+                    self.drain_queued_input();
                 }
             }
         }
@@ -1187,19 +1193,26 @@ impl App {
     /// 输入历史维护。
     fn handle_submit(&mut self, text: String) {
         if self.running {
-            // P4d：运行中提交改为一次性提示（此前静默丢弃，用户不知道输入没生效）。
-            // 每轮运行只提示一次（running_hint_shown 在 dispatch 置 running 时重置）
-            if !self.running_hint_shown {
-                self.running_hint_shown = true;
-                let secs = self
-                    .response_start
-                    .map(|s| s.elapsed().as_secs())
-                    .unwrap_or(0);
-                self.messages.push(Message::system(&format!(
-                    "⏳ 上一轮仍在进行中（已 {}s），本次输入未发送",
-                    secs
-                )));
+            // 运行中提交：入队（FIFO，本轮结束后自动发送），不再丢弃用户输入。
+            let input = text.trim().to_string();
+            if input.is_empty() {
+                return;
             }
+            self.queued_inputs.push_back(input.clone());
+            let preview: String = input.chars().take(40).collect();
+            self.messages.push(Message::system(format!(
+                "📥 已排队（第 {} 条），本轮结束后自动发送：{preview}",
+                self.queued_inputs.len()
+            )));
+            // 与正常提交一致：记入输入历史并清空输入框
+            self.input_history.push(input);
+            if self.input_history.len() > 50 {
+                self.input_history.remove(0);
+            }
+            self.history_idx = self.input_history.len();
+            self.composer.set_text("");
+            self.cmd_suggestions.clear();
+            self.suggestion_idx = 0;
             return;
         }
         let input = text.trim().to_string();
@@ -1296,6 +1309,28 @@ impl App {
         self.composer.set_text("");
         self.cmd_suggestions.clear();
         self.suggestion_idx = 0;
+    }
+
+    /// 本轮结束后自动发送队列里的下一条消息（Steer 排队）
+    fn drain_queued_input(&mut self) {
+        if self.running || self.queued_inputs.is_empty() {
+            return;
+        }
+        if let Some(next) = self.queued_inputs.pop_front() {
+            let preview: String = next.chars().take(40).collect();
+            self.messages.push(Message::system(format!(
+                "📤 发送排队的消息（剩余 {} 条）：{preview}",
+                self.queued_inputs.len()
+            )));
+            self.handle_submit(next);
+        }
+    }
+
+    /// 清空排队消息（Ctrl+C 全停），返回清掉的条数
+    fn clear_queued_inputs(&mut self) -> usize {
+        let n = self.queued_inputs.len();
+        self.queued_inputs.clear();
+        n
     }
 
     /// 括号粘贴入口（Event::Paste）：截断到 100_000 字符后插入 composer。
@@ -1527,8 +1562,6 @@ impl App {
                 let _ = tx.send(InboundMessage::new("tui", "local", content));
                 self.running = true;
                 self.cancelled_turn = false;
-                // P4d：新一轮运行，重新武装"进行中"提示
-                self.running_hint_shown = false;
                 self.response_start = Some(Instant::now());
                 self.stall_warned = false;
                 self.streaming_buffer = String::new();
@@ -2359,11 +2392,17 @@ impl App {
                 }
                 self.cancelled_turn = true;
                 self.running = false;
-                self.running_hint_shown = false;
                 self.response_start = None;
                 self.messages
                     .retain(|m| !(m.role == Role::System && m.content.starts_with("⏳")));
-                self.messages.push(Message::system("⏹ 已取消本轮"));
+                // Ctrl+C = 全停：排队消息一并清空
+                let dropped = self.clear_queued_inputs();
+                let msg = if dropped > 0 {
+                    format!("⏹ 已取消本轮（清空 {dropped} 条排队消息）")
+                } else {
+                    "⏹ 已取消本轮".to_string()
+                };
+                self.messages.push(Message::system(&msg));
             }
             return;
         }
@@ -2585,12 +2624,18 @@ impl App {
                     }
                     self.cancelled_turn = true;
                     self.running = false;
-                    self.running_hint_shown = false;
                     self.response_start = None;
                     self.messages.retain(|m| {
                         !(m.role == Role::System && m.content.starts_with("⏳"))
                     });
-                    self.messages.push(Message::system("⏹ 已取消本轮"));
+                    // Ctrl+C = 全停：排队消息一并清空
+                    let dropped = self.clear_queued_inputs();
+                    let msg = if dropped > 0 {
+                        format!("⏹ 已取消本轮（清空 {dropped} 条排队消息）")
+                    } else {
+                        "⏹ 已取消本轮".to_string()
+                    };
+                    self.messages.push(Message::system(&msg));
                 }
             }
 
@@ -3625,6 +3670,8 @@ impl App {
                             && (m.content.starts_with("⏳") || m.content.starts_with("🔧")))
                     });
                 }
+                // Steer 排队：本轮结束后自动发送下一条
+                self.drain_queued_input();
             }
         }
     }
@@ -4479,37 +4526,79 @@ mod tests {
         );
     }
 
-    /// 运行中提交：一次性提示（防连打刷屏），输入不外发
+    /// 运行中提交：入队（不再丢弃），本轮 Done 后自动发送下一条
     #[test]
-    fn test_running_submit_shows_hint_once() {
+    fn test_running_submit_queues_and_drains_on_done() {
         let (mut app, mut rx) = test_router_app();
+        let (ev_tx, ev_rx) = tokio::sync::mpsc::unbounded_channel::<ApiEvent>();
+        app.event_rx = ev_rx;
+
         // 第一条消息让 running=true
         app.composer.set_text("第一问");
         submit(&mut app);
         assert!(app.running);
-        assert!(!app.running_hint_shown);
-        // running 中提交 → 一次性提示，输入不外发
+
+        // running 中提交 → 入队（不再丢弃），输入框清空，本轮不外发
         app.composer.set_text("第二问");
         submit(&mut app);
-        assert!(app.running_hint_shown);
-        let hint_count = app
-            .messages
-            .iter()
-            .filter(|m| m.content.starts_with("⏳ 上一轮"))
-            .count();
-        assert_eq!(hint_count, 1, "连打只提示一次");
-        // 再打一次 → 不重复提示
         app.composer.set_text("第三问");
         submit(&mut app);
-        let hint_count2 = app
-            .messages
-            .iter()
-            .filter(|m| m.content.starts_with("⏳ 上一轮"))
-            .count();
-        assert_eq!(hint_count2, 1, "第二次连打不再提示");
-        // rx 只收到第一条（消费后为空）
+        assert_eq!(app.queued_inputs.len(), 2);
+        assert_eq!(
+            app.messages
+                .iter()
+                .filter(|m| m.content.starts_with("📥 已排队"))
+                .count(),
+            2,
+            "每次排队应有提示"
+        );
+        assert!(app.composer.is_empty(), "入队后输入框应清空");
+
+        let first = rx.try_recv().expect("第一条应已外发");
+        assert_eq!(first.content, "第一问");
+        assert!(rx.try_recv().is_err(), "排队消息本轮不外发");
+
+        // 本轮 Done → 自动发送队列首条
+        ev_tx.send(ApiEvent::Done).unwrap();
+        app.handle_api_events();
+        let second = rx.try_recv().expect("Done 后应自动发送排队消息");
+        assert_eq!(second.content, "第二问");
+        assert!(app.running, "发送下一条后应重新进入运行态");
+        assert_eq!(app.queued_inputs.len(), 1);
+
+        // 再收尾 → 发送最后一条
+        ev_tx.send(ApiEvent::Done).unwrap();
+        app.handle_api_events();
+        let third = rx.try_recv().expect("应发送最后一条排队消息");
+        assert_eq!(third.content, "第三问");
+        assert!(app.queued_inputs.is_empty());
+
+        // 队列空后再 Done → 不发送、running=false
+        ev_tx.send(ApiEvent::Done).unwrap();
+        app.handle_api_events();
+        assert!(!app.running);
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// Ctrl+C 取消本轮并清空排队消息（全停语义）
+    #[test]
+    fn test_cancel_clears_queued_inputs() {
+        let (mut app, mut rx) = test_router_app();
+        app.composer.set_text("第一问");
+        submit(&mut app);
+        app.composer.set_text("第二问");
+        submit(&mut app);
+        assert_eq!(app.queued_inputs.len(), 1);
         let _ = rx.try_recv();
-        assert!(rx.try_recv().is_err(), "运行中输入不外发");
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(app.queued_inputs.is_empty(), "Ctrl+C 应清空排队消息");
+        assert!(
+            app.messages
+                .iter()
+                .any(|m| m.content.contains("清空 1 条排队消息")),
+            "应提示清空了几条"
+        );
     }
 
     /// 滚动锚定语义（P4 修复后）：scroll_offset=0（贴底）显示最新消息。
