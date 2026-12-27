@@ -141,7 +141,13 @@ pub struct MemoryEntry {
     pub created_at: String,
     pub last_accessed: String,
     pub access_count: u64,
+    /// 记忆作用域 = 会话 key（`channel:chat_id`，如 `tui:local` / `telegram:123`）
+    /// 会话召回只在本作用域内检索（多用户不串记忆）；`""` 仅历史迁移前的旧值
+    pub scope: String,
 }
+
+/// 历史数据迁移时旧条目（scope = ''）归属的默认作用域（旧版单用户 TUI 形态）
+pub const TUI_SCOPE: &str = "tui:local";
 
 impl MemoryEntry {
     pub fn tags_str(&self) -> String {
@@ -181,7 +187,8 @@ impl MemorySystem {
                 project         TEXT NOT NULL DEFAULT '',
                 created_at      TEXT NOT NULL,
                 last_accessed   TEXT NOT NULL,
-                access_count    INTEGER NOT NULL DEFAULT 0
+                access_count    INTEGER NOT NULL DEFAULT 0,
+                scope           TEXT NOT NULL DEFAULT ''
             );
 
             CREATE INDEX IF NOT EXISTS idx_memories_type
@@ -266,6 +273,31 @@ impl MemorySystem {
         )
         .ok(); // 可能为空表，忽略错误
 
+        // scope 列迁移：老库没有 scope 列 → ALTER 补列，并把历史条目
+        // （scope=''）归入 tui:local（旧版单用户形态，避免旧数据变成"人人可见"）
+        let has_scope: bool = db
+            .prepare("PRAGMA table_info(memories)")
+            .ok()
+            .and_then(|mut stmt| {
+                stmt.query_map([], |row| row.get::<_, String>(1))
+                    .ok()
+                    .map(|rows| rows.filter_map(|r| r.ok()).any(|name| name == "scope"))
+            })
+            .unwrap_or(false);
+        if !has_scope {
+            let _ = db.execute(
+                "ALTER TABLE memories ADD COLUMN scope TEXT NOT NULL DEFAULT ''",
+                [],
+            );
+            let _ = db.execute(
+                "UPDATE memories SET scope = ?1 WHERE scope = ''",
+                params![TUI_SCOPE],
+            );
+        }
+        let _ = db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope);",
+        );
+
         Ok(Self {
             db,
             last_nudge: Instant::now(),
@@ -282,8 +314,8 @@ impl MemorySystem {
 
         self.db
             .execute(
-                "INSERT INTO memories (memory_type, content, tags, project, created_at, last_accessed)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO memories (memory_type, content, tags, project, created_at, last_accessed, scope)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     entry.memory_type.as_str(),
                     entry.content,
@@ -291,6 +323,7 @@ impl MemorySystem {
                     entry.project,
                     now,
                     now,
+                    entry.scope,
                 ],
             )
             .map_err(MemoryError::Execute)?;
@@ -308,18 +341,30 @@ impl MemorySystem {
         Ok(id)
     }
 
-    /// 快速记住（简化接口）
+    /// 快速记住（简化接口；等价 `remember_scoped(..., TUI_SCOPE)`，保留旧签名兼容调用方）
     pub fn remember(
         &mut self,
         content: &str,
         tags: &[&str],
         project: &str,
     ) -> Result<i64, MemoryError> {
+        self.remember_scoped(content, tags, project, TUI_SCOPE)
+    }
+
+    /// 快速记住到指定作用域（`scope` 为会话 key，如 `tui:local` / `telegram:123`）
+    pub fn remember_scoped(
+        &mut self,
+        content: &str,
+        tags: &[&str],
+        project: &str,
+        scope: &str,
+    ) -> Result<i64, MemoryError> {
         self.store(StoreMemory {
             memory_type: MemoryType::Working,
             content: content.to_string(),
             tags: tags.iter().map(|s| s.to_string()).collect(),
             project: project.to_string(),
+            scope: scope.to_string(),
         })
     }
 
@@ -372,7 +417,7 @@ impl MemorySystem {
         let mut stmt = self
             .db
             .prepare(
-                "SELECT id, memory_type, content, tags, project, created_at, last_accessed, access_count
+                "SELECT id, memory_type, content, tags, project, created_at, last_accessed, access_count, scope
                  FROM memories WHERE id = ?1",
             )
             .map_err(MemoryError::Prepare)?;
@@ -394,6 +439,7 @@ impl MemorySystem {
                     created_at: row.get(5)?,
                     last_accessed: row.get(6)?,
                     access_count: row.get::<_, i64>(7)? as u64,
+                    scope: row.get(8)?,
                 })
             })
             .ok();
@@ -418,6 +464,27 @@ impl MemorySystem {
     /// simple 扩展可用时走 jieba_query()（词级分词 + 拼音命中），否则回退
     /// 默认 MATCH。查询前做保留字/通配符清理，防 FTS5 语法炸与语义漂移。
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<MemoryEntry>, MemoryError> {
+        self.search_in_scope(None, query, limit)
+    }
+
+    /// 限定作用域的全文搜索（会话召回用：只能看到自己 scope 的记忆）
+    ///
+    /// 多用户场景（gateway 渠道）下不同用户/会话的 scope 互不可见，避免串记忆。
+    pub fn search_scoped(
+        &self,
+        scope: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<MemoryEntry>, MemoryError> {
+        self.search_in_scope(Some(scope), query, limit)
+    }
+
+    fn search_in_scope(
+        &self,
+        scope: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<MemoryEntry>, MemoryError> {
         let cleaned = query.trim();
         if cleaned.is_empty() {
             return Ok(Vec::new());
@@ -432,29 +499,52 @@ impl MemorySystem {
             .join(" ");
 
         // 优先 jieba_query（simple 扩展），失败回退 sanitize 后的裸 MATCH
-        let stmts: [&str; 2] = [
-            "SELECT m.id, m.memory_type, m.content, m.tags, m.project,
-                        m.created_at, m.last_accessed, m.access_count
+        let (jieba_sql, plain_sql) = if scope.is_some() {
+            (
+                "SELECT m.id, m.memory_type, m.content, m.tags, m.project,
+                        m.created_at, m.last_accessed, m.access_count, m.scope
+                 FROM memories_fts f
+                 JOIN memories m ON f.rowid = m.id
+                 WHERE memories_fts MATCH jieba_query(?1) AND m.scope = ?3
+                 ORDER BY rank
+                 LIMIT ?2",
+                "SELECT m.id, m.memory_type, m.content, m.tags, m.project,
+                        m.created_at, m.last_accessed, m.access_count, m.scope
+                 FROM memories_fts f
+                 JOIN memories m ON f.rowid = m.id
+                 WHERE memories_fts MATCH ?1 AND m.scope = ?3
+                 ORDER BY rank
+                 LIMIT ?2",
+            )
+        } else {
+            (
+                "SELECT m.id, m.memory_type, m.content, m.tags, m.project,
+                        m.created_at, m.last_accessed, m.access_count, m.scope
                  FROM memories_fts f
                  JOIN memories m ON f.rowid = m.id
                  WHERE memories_fts MATCH jieba_query(?1)
                  ORDER BY rank
                  LIMIT ?2",
-            "SELECT m.id, m.memory_type, m.content, m.tags, m.project,
-                        m.created_at, m.last_accessed, m.access_count
+                "SELECT m.id, m.memory_type, m.content, m.tags, m.project,
+                        m.created_at, m.last_accessed, m.access_count, m.scope
                  FROM memories_fts f
                  JOIN memories m ON f.rowid = m.id
                  WHERE memories_fts MATCH ?1
                  ORDER BY rank
                  LIMIT ?2",
-        ];
+            )
+        };
+        let stmts: [&str; 2] = [jieba_sql, plain_sql];
 
         let mut entries: Vec<MemoryEntry> = Vec::new();
         for sql in &stmts {
             let Ok(mut stmt) = self.db.prepare(sql) else {
                 continue; // jieba_query 不存在（扩展未加载）→ 落到下一条兜底 SQL
             };
-            let rows = stmt.query_map(params![safe_q, limit as i64], Self::map_entry);
+            let rows = match scope {
+                Some(s) => stmt.query_map(params![safe_q, limit as i64, s], Self::map_entry),
+                None => stmt.query_map(params![safe_q, limit as i64], Self::map_entry),
+            };
             match rows {
                 Ok(iter) => {
                     entries = iter.filter_map(|r| r.ok()).collect();
@@ -475,11 +565,11 @@ impl MemorySystem {
         limit: usize,
     ) -> Result<Vec<MemoryEntry>, MemoryError> {
         let (sql, type_filter) = if memory_type.is_some() {
-            ("SELECT id, memory_type, content, tags, project, created_at, last_accessed, access_count
+            ("SELECT id, memory_type, content, tags, project, created_at, last_accessed, access_count, scope
               FROM memories WHERE project = ?1 AND memory_type = ?2
               ORDER BY last_accessed DESC LIMIT ?3", true)
         } else {
-            ("SELECT id, memory_type, content, tags, project, created_at, last_accessed, access_count
+            ("SELECT id, memory_type, content, tags, project, created_at, last_accessed, access_count, scope
               FROM memories WHERE project = ?1
               ORDER BY last_accessed DESC LIMIT ?2", false)
         };
@@ -572,6 +662,7 @@ impl MemorySystem {
             created_at: row.get(5)?,
             last_accessed: row.get(6)?,
             access_count: row.get::<_, i64>(7)? as u64,
+            scope: row.get(8)?,
         })
     }
 
@@ -984,6 +1075,8 @@ pub struct StoreMemory {
     pub content: String,
     pub tags: Vec<String>,
     pub project: String,
+    /// 作用域（会话 key，见 [`MemoryEntry::scope`]）
+    pub scope: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -1185,6 +1278,7 @@ mod tests {
             content: "工作记忆".into(),
             tags: vec![],
             project: "rhermes".into(),
+            scope: TUI_SCOPE.into(),
         })
         .unwrap();
 
@@ -1193,6 +1287,7 @@ mod tests {
             content: "长期记忆".into(),
             tags: vec![],
             project: "rhermes".into(),
+            scope: TUI_SCOPE.into(),
         })
         .unwrap();
 
@@ -1268,5 +1363,68 @@ mod tests {
         ms.set_nudge_interval(1); // 1 秒
         // 理论上 1 秒已经过去（测试执行时间），所以会触发
         // 但为了可靠性，这里不 assert 具体行为
+    }
+
+    // ---- scope 隔离（多用户不串记忆）----
+
+    #[test]
+    fn test_search_scoped_only_returns_own_scope() {
+        let (_tmp, mut ms) = setup_memory();
+        // 用 ASCII 单词（不依赖 simple 扩展的中文分词；无扩展环境也能跑）
+        ms.remember_scoped("alphaword memory for user one", &[], "rhermes", "telegram:1001")
+            .unwrap();
+        ms.remember_scoped("alphaword memory for user two", &[], "rhermes", "telegram:2002")
+            .unwrap();
+
+        let a = ms.search_scoped("telegram:1001", "alphaword", 10).unwrap();
+        assert_eq!(a.len(), 1, "A 只能搜到自己作用域的记忆: {a:?}");
+        assert!(a[0].content.contains("user one"));
+        assert_eq!(a[0].scope, "telegram:1001");
+
+        let b = ms.search_scoped("telegram:2002", "alphaword", 10).unwrap();
+        assert_eq!(b.len(), 1);
+        assert!(b[0].content.contains("user two"));
+
+        // 没有该作用域的记忆 → 空
+        assert!(ms.search_scoped("qq:9999", "alphaword", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_search_global_still_sees_all_scopes() {
+        let (_tmp, mut ms) = setup_memory();
+        ms.remember_scoped("sharedtoken one", &[], "rhermes", "telegram:1").unwrap();
+        ms.remember_scoped("sharedtoken two", &[], "rhermes", "telegram:2").unwrap();
+        assert_eq!(ms.search("sharedtoken", 10).unwrap().len(), 2, "全局 search 保持旧语义");
+    }
+
+    #[test]
+    fn test_legacy_db_migration_backfills_scope() {
+        // 造一个没有 scope 列的旧库 → open 后自动 ALTER + 回填 tui:local
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("legacy.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE memories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    memory_type TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    tags TEXT NOT NULL DEFAULT '',
+                    project TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    last_accessed TEXT NOT NULL,
+                    access_count INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO memories (memory_type, content, tags, project, created_at, last_accessed)
+                VALUES ('working', 'oldlegacy memory item', '', 'rhermes', '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z');",
+            )
+            .unwrap();
+        }
+        let ms = MemorySystem::open(&path).unwrap();
+        let hits = ms.search_scoped(TUI_SCOPE, "oldlegacy", 10).unwrap();
+        assert_eq!(hits.len(), 1, "旧条目应回填到 tui:local 且可被该作用域召回: {hits:?}");
+        assert_eq!(hits[0].scope, TUI_SCOPE);
+        // 其他作用域看不到旧条目
+        assert!(ms.search_scoped("telegram:123", "oldlegacy", 10).unwrap().is_empty());
     }
 }

@@ -348,7 +348,9 @@ async fn build_and_register_session(
         ctx.session_config.clone(),
         ctx.session_debug.clone(),
     )
-    .with_workspace(cwd.to_string_lossy().to_string());
+    .with_workspace(cwd.to_string_lossy().to_string())
+    // ACP 的 session_id 由客户端每次下发（随机/uuid），不能当记忆作用域 → 统一 "acp"
+    .with_memory_scope("acp");
     agent.append_volatile(&format!(
         "## 当前环境\n工作目录: {}\n（ACP 模式：客户端为编辑器/IDE，工具操作以该目录为工作区）",
         cwd.display()

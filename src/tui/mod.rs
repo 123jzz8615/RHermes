@@ -2227,7 +2227,7 @@ impl App {
             self.messages.push(Message::system("用法: /回忆 <关键词>"));
         } else if let Some(ref mem) = self.memory {
             if let Ok(mem_lock) = mem.lock() {
-                match mem_lock.search(query, 10) {
+                match mem_lock.search_scoped(crate::agent::TUI_SCOPE, query, 10) {
                     Ok(results) if results.is_empty() => {
                         self.messages.push(Message::system(format!(
                             "未找到与「{}」相关的记忆",
@@ -2283,7 +2283,7 @@ impl App {
             if let Ok(mut mem_lock) = mem.lock() {
                 let preview: String = text.chars().take(500).collect();
                 let summary = format!("【会话摘要】\n{}", preview);
-                match mem_lock.remember(&summary, &["归档", "会话"], "rhermes") {
+                match mem_lock.remember_scoped(&summary, &["归档", "会话"], "rhermes", crate::agent::TUI_SCOPE) {
                     Ok(_) => {
                         self.messages
                             .push(Message::system("✅ 当前对话已归档到长期记忆"));
@@ -3850,7 +3850,7 @@ impl App {
                     None => text,
                 };
                 let summary = format!("【会话】\n{}", body);
-                let _ = mem_lock.remember(&summary, &["归档", "会话"], "rhermes");
+                let _ = mem_lock.remember_scoped(&summary, &["归档", "会话"], "rhermes", crate::agent::TUI_SCOPE);
             }
         }
     }

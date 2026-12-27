@@ -314,6 +314,7 @@ mod tests {
             created_at: "2026-01-01T00:00:00Z".into(),
             last_accessed: "2026-01-01T00:00:00Z".into(),
             access_count: 1,
+            scope: "tui:local".into(),
         }];
         let result = manager.inject(&entries);
         assert!(result.contains("相关记忆"));

@@ -166,6 +166,11 @@ pub struct AgentSession {
     cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
     /// 审批器（None = 无交互审批通道；Router 按来源注入，见 `approval::Approver`）
     approver: Option<Arc<dyn crate::tools::approval::Approver>>,
+    /// 本轮召回的记忆（临时注入：只在构造请求时附一条 system 消息，
+    /// 不写进 log —— 不占历史/折叠/缓存前缀）
+    recall_note: Option<String>,
+    /// 记忆作用域（None = 取 session_id；Router 分配的 `channel:chat_id` 即用户身份）
+    memory_scope: Option<String>,
 }
 
 impl AgentSession {
@@ -233,7 +238,23 @@ impl AgentSession {
             last_tool_hint: None,
             cancel_rx: None,
             approver: None,
+            recall_note: None,
+            memory_scope: None,
         }
+    }
+
+    /// 记忆作用域：默认取 session_id（Router 分配的 `channel:chat_id` 即用户身份）；
+    /// 可用 `with_memory_scope` 显式覆盖（如 ACP 统一用 "acp"）
+    pub fn memory_scope(&self) -> String {
+        self.memory_scope
+            .clone()
+            .unwrap_or_else(|| self.session_id.clone())
+    }
+
+    /// 显式指定记忆作用域（覆盖默认的 session_id）
+    pub fn with_memory_scope(mut self, scope: impl Into<String>) -> Self {
+        self.memory_scope = Some(scope.into());
+        self
     }
 
     /// 锁 Context 并取 guard（D23：毒化恢复）
@@ -372,6 +393,8 @@ impl AgentSession {
         // 若不重置，一旦某回合耗尽额度，本会话后续回合的 tool-call
         // 纠正/校验重试会永久失效。
         self.guardrail_retry_count = 0;
+        // 本轮开始前清掉上一轮的召回注入（无召回则保持 None）
+        self.recall_note = None;
 
         // 1. 用户消息 → Context
         self.lock_context()
@@ -387,23 +410,21 @@ impl AgentSession {
         let memory_nudge_interval = self.config.memory_nudge_interval;
         let tool_result_max_chars = self.config.tool_result_max_chars;
 
-        // 2c. 记忆召回（每回合一次）
-        // 此前该块位于 loop 内，工具轮会把同一批记忆反复注入 Context，
-        // 既浪费 token 又污染历史；召回结果对同一 user_msg 是稳定的。
+        // 2c. 记忆召回（每回合一次，限定本会话作用域 —— 多用户不串记忆）
+        // 召回结果不写进 log（此前 push_to_log 会在历史里永久占位）：
+        // 存到 recall_note，构造请求时临时附在末尾（不占历史/折叠/缓存前缀）。
         if let Some(ref mem) = self.memory {
             if let Ok(mem_lock) = mem.lock() {
-                if let Ok(results) = mem_lock.search(user_msg, 5) {
+                let scope = self.memory_scope();
+                if let Ok(results) = mem_lock.search_scoped(&scope, user_msg, 5) {
                     if !results.is_empty() {
                         let recall: String = results
                             .iter()
                             .map(|e| format!("- [{}] {}", e.memory_type.as_str(), e.content))
                             .collect::<Vec<_>>()
                             .join("\n");
-                        tracing::debug!("召回 {} 条记忆", results.len());
-                        self.lock_context().push_to_log(Message::new(
-                            crate::tui::Role::System,
-                            &format!("【相关记忆】\n{}", recall),
-                        ));
+                        tracing::debug!("召回 {} 条记忆（scope={scope}）", results.len());
+                        self.recall_note = Some(format!("【相关记忆】\n{}", recall));
                     }
                 }
             }
@@ -567,7 +588,17 @@ impl AgentSession {
                 }
             }
 
-            let messages: Vec<ApiMessage> = self.lock_context().get_messages();
+            let mut messages: Vec<ApiMessage> = self.lock_context().get_messages();
+            // 记忆召回是「本轮临时注入」：只在请求末尾附一条 system 消息，
+            // 不进 log（不占历史、不参与折叠）；位置在缓存前缀之后，不破坏 prefix cache。
+            if let Some(note) = &self.recall_note {
+                messages.push(ApiMessage {
+                    role: "system".into(),
+                    content: note.clone(),
+                    tool_calls: None,
+                    tool_call_id: None,
+                });
+            }
 
             // 3. 调用 API（先发送 typing 状态）
             self.sink.on_typing().await;
@@ -1032,15 +1063,17 @@ impl AgentSession {
                 self.lock_context()
                     .push_to_log(Message::new(crate::tui::Role::Assistant, &final_text));
             }
-            // 6a. 记忆写入
+            // 6a. 记忆写入（写入本会话作用域：channel:chat_id）
             if !final_text.is_empty() && !user_msg.is_empty() {
                 if let Some(ref mem) = self.memory {
                     if let Ok(mut mem_lock) = mem.lock() {
                         let tags = vec!["auto", "conversation"];
-                        match mem_lock.remember(
+                        let scope = self.memory_scope();
+                        match mem_lock.remember_scoped(
                             &format!("【问题】{}\n【回答】{}", user_msg, final_text),
                             &tags,
                             "rhermes",
+                            &scope,
                         ) {
                             Ok(id) => {
                                 tracing::debug!("记忆已写入 (id={id})");
@@ -2440,6 +2473,136 @@ mod cancel_tests {
                 .iter()
                 .any(|m| m.role == "assistant" && m.content.contains("好的")),
             "下一轮应正常写入 assistant 回复: {messages:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 测试：记忆召回作用域隔离 + 召回注入不进 log
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod recall_tests {
+    use super::*;
+    use crate::api::{ApiEvent, ChatResponse, ChatRequest};
+    use crate::provider::Transport;
+    use std::sync::Mutex as StdMutex;
+    use tokio::sync::mpsc::UnboundedSender;
+
+    /// 记录每次 chat_stream 请求 messages 的 mock Transport
+    struct CaptureTransport {
+        captured: Arc<StdMutex<Vec<Vec<ApiMessage>>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for CaptureTransport {
+        async fn chat(&self, _req: ChatRequest) -> Result<ChatResponse, crate::api::ApiError> {
+            Err(crate::api::ApiError::RetryExhausted)
+        }
+
+        async fn chat_stream(
+            &self,
+            req: ChatRequest,
+            tx: UnboundedSender<ApiEvent>,
+        ) -> Result<(), crate::api::ApiError> {
+            self.captured.lock().unwrap().push(req.messages);
+            let _ = tx.send(ApiEvent::StreamChunk("好的".into()));
+            let _ = tx.send(ApiEvent::Done);
+            Ok(())
+        }
+
+        async fn get_balance(&self) -> Result<f64, crate::api::ApiError> {
+            Ok(0.0)
+        }
+
+        fn model_name(&self) -> String {
+            "capture-model".into()
+        }
+
+        fn set_model(&self, _model: &str) {}
+    }
+
+    struct SilentSink;
+
+    #[async_trait::async_trait]
+    impl EventSink for SilentSink {
+        async fn on_chunk(&self, _text: &str) {}
+        async fn on_tool_calls(&self, _calls: &[ToolCallData]) {}
+        async fn on_tool_result(&self, _name: &str, _output: &str, _duration_ms: u64, _success: bool) {}
+        async fn on_done(&self) {}
+        async fn on_error(&self, _error: &str) {}
+    }
+
+    fn recall_test_config() -> SessionConfig {
+        SessionConfig {
+            max_rounds: 2,
+            compress_ratio: 0.8,
+            creation_nudge_interval: 0,
+            memory_nudge_interval: 0,
+            tool_result_max_chars: 1000,
+            guardrails_enabled: false,
+            guardrails_max_retries: 3,
+            guardrails_storm_window_secs: 60,
+            guardrails_storm_max_repeats: 3,
+            window_tokens: 128000,
+            nudge_ratio: 0.6,
+            hard_ratio: 0.9,
+            approval: Default::default(),
+        }
+    }
+
+    /// 召回：只召回本会话作用域的记忆；只进请求（临时 system 消息），不进 log
+    #[tokio::test]
+    async fn test_recall_note_scoped_and_not_in_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mem = Arc::new(Mutex::new(
+            MemorySystem::open(tmp.path().join("memory.db")).unwrap(),
+        ));
+        // 本会话作用域（session_id = "chat:1"）可召回；另一个作用域的不应被召回
+        mem.lock()
+            .unwrap()
+            .remember_scoped("recallword preference alpha", &[], "rhermes", "chat:1")
+            .unwrap();
+        mem.lock()
+            .unwrap()
+            .remember_scoped("recallword secret beta", &[], "rhermes", "chat:2")
+            .unwrap();
+
+        let captured = Arc::new(StdMutex::new(Vec::new()));
+        let transport = Arc::new(CaptureTransport {
+            captured: Arc::clone(&captured),
+        });
+        let mut session = AgentSession::new(
+            "chat:1".to_string(),
+            "你是测试助手".to_string(),
+            None,
+            Some(Arc::clone(&mem)),
+            None,
+            transport,
+            Arc::new(SilentSink),
+            recall_test_config(),
+            None,
+        );
+
+        session.handle_message("recallword").await;
+
+        // 请求里带召回注入（临时 system 消息），且只见本作用域
+        let caps = captured.lock().unwrap();
+        assert!(!caps.is_empty(), "应发出至少一次请求");
+        let first = &caps[0];
+        let note = first
+            .iter()
+            .find(|m| m.content.contains("【相关记忆】"))
+            .expect("请求中应包含召回注入");
+        assert_eq!(note.role, "system");
+        assert!(note.content.contains("alpha"), "应含本作用域记忆: {}", note.content);
+        assert!(!note.content.contains("beta"), "不应召回其它作用域的记: {}", note.content);
+
+        // log 里没有召回注入（不进历史）
+        let log = session.lock_context().all_messages();
+        assert!(
+            !log.iter().any(|m| m.content.contains("【相关记忆】")),
+            "召回注入不应写入 log"
         );
     }
 }
