@@ -186,7 +186,7 @@ TYPESAFE_API_KEY=your-key        # 启用判断层才需要
 | 指标 | 值 |
 |------|:---|
 | 版本 | **v0.8.7**（2026-12-12 发布；v0.8.4–v0.8.7 tag 均已推送远端） |
-| 代码规模 | 96 个 `.rs` 文件（57,317 行，`src/` 目录 wc -l 口径） |
+| 代码规模 | 116 个 `.rs` 文件（57,497 行，`src/` 目录 wc -l 口径；2026-12-27 工程重构专项后统计） |
 | 内置工具 | 38 个（+ 条件注册 `run_plugin`、`wasm_*`、`mcp__*`） |
 | 测试 | 实测 696 个通过（694 lib 单测 + 2 kb_e2e 集成；另有 3 个 jev 集成测试默认 `#[ignore]`，需真实凭证） |
 | 顶层模块 | 14 个目录 + `debug.rs` / `init.rs` / `lib.rs` / `main.rs` |
@@ -197,6 +197,12 @@ TYPESAFE_API_KEY=your-key        # 启用判断层才需要
 
 ### 近期亮点（v0.7.9 → v0.8.7）
 
+- **工程重构专项（2026-12-27，未发版）**——纯机械、零行为变化的代码质量五连：
+  - `tools/builtin.rs` 5461 行拆为 11 个域模块 + 35 行 re-export shim，`tui/mod.rs` 5150 行拆为 6 个域模块 + 813 行主文件（方法体逐行保真校验，对外 API 不变）
+  - 毒锁恢复：新增 `core/lock.rs`（`lock_recover` 等），32 处非测试 `.lock().unwrap()` 清零，Gateway/渠道长驻进程不再因持锁 panic 连锁崩溃
+  - 错误类型化：12 个手写错误枚举迁 thiserror（文案快照逐字节一致，净删 103 行样板）；新增 `channel/error.rs` `ChannelError`，Channel trait 边界摆脱裸 `String`
+  - 依赖收敛：删除零调用的 argon2（Cargo.lock -4 包）；移除 walkdir 直接依赖（Glob 改用 `ignore::WalkBuilder`，过滤全关保持原语义）
+  - 每项均验证 696 passed / 3 ignored 与基线一致、`cargo build --all-targets` 零警告
 - **v0.8.7（2026-12-12）**
   - **TUI 主题系统（D27）**：26 个语义颜色 token + 4 套内置预设（`default` / `light` / `nord` / `gruvbox-dark`），支持 `home/themes/*.toml` 自定义主题与 `/theme` 命令，切换即时重绘
   - **发布前全量修复（21 项）**：路径/命令安全边界与 SSRF 逐跳校验、Ctrl+C 取消本轮、`/new` 会话重置、工具关键词下发、`--resume` 上下文回填、费用单价可配置、截图落盘、`parse_document` OCR 配置继承、`read_excel` 旧版 `.xls` 提示等

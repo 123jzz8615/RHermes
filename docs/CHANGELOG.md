@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### 重构
+- **工程重构专项（2026-12-27，五连，纯机械零行为变化）**：来自全库质量分析的改进清单，每项独立 commit，均验证 `cargo test` 696 passed / 3 ignored 与基线逐字一致、`cargo build --all-targets` 零警告：
+  - `refactor(tools) a659082` — `tools/builtin.rs`（5461 行）拆为 11 个域模块（security / workspace / fs / exec / web / delegate / skill_tools / memory / kb / run_plugin / registry_ext）+ 35 行 re-export shim，1582 行测试整块搬至 `builtin_tests.rs`；mod 声明置于 `tools/mod.rs`（Rust 文件模块解析限制），对外 API 不变（`pub use builtin::*` 保留）；方法体逐行保真校验。
+  - `fix(core) bdab5c4` — 毒锁恢复：新增 `src/core/lock.rs`（`lock_recover` / `read_recover` / `write_recover`，`.unwrap_or_else(|e| e.into_inner())` 模式），替换 32 处非测试 `.lock()/.read()/.write().unwrap()`（含 3 处多行格式勘察遗漏）；毒锁恢复取舍：持锁线程 panic 后数据可能中间态，长驻 Gateway 进程存活优先于数据一致性。剩余匹配经 `#[cfg(test)]` 块边界配对逐处核实全在测试内；tokio 异步锁（无毒化概念）不动。消除 Gateway/微信渠道连锁 panic 失联这一最大风险点。
+  - `refactor(errors) 307f73f` — 12 个手写错误枚举（ValidationError / MemoryError / SkillError / ApiError / QqError / TgError / ConfigError / DebugError / JudgeError / McpError / PluginError / ToolError / SearchError）迁 thiserror 2，净删 103 行样板；文案快照比对逐字节一致（58 处测试直接断言错误文案全绿即证）；新增 `src/channel/error.rs` `ChannelError`（Send / Telegram(transparent) / Qq(transparent)），Channel trait `send_message / send_formatted / send_typing` 边界摆脱裸 `String`，6 个实现适配、上层 24 处调用点零改动。内层约 123 处 `Result<_, String>` 叶子 helper 有意保留（边界已类型化）。
+  - `refactor(tui) 3860e9b` — `tui/mod.rs`（5150 行）拆为 types / commands / input / views / events + mod_tests（1499 行测试整块搬移），mod.rs 保留 App 结构体 + run 主循环 + 会话 IO（813 行）；19 个方法提升 `pub(super)`，字段零改动；66 个方法块逐行保真校验；外部路径 `tui::App / Message / Role / render_ascii_qr` 不变。
+  - `chore(deps) 3ff34bf` — 删除死依赖 argon2（全库零调用，Cargo.lock 连带 -4 包）；移除 walkdir 直接依赖（Glob 工具改用 `ignore::WalkBuilder`，hidden/git_ignore/ignore/parents 全关保持「不过滤任何文件」语义；walkdir 因 ignore / syntect 间接依赖仍在依赖树）。ureq（Wasm host 同步 HTTP 设计取舍）、chrono+time 双库、blocking（ACP Unblock）、pdf-extract（无纯 Rust 替代）经评估有意保留。
+  - 同步更新 README「项目状态」统计（96 文件 / 57,317 行 → 116 文件 / 57,497 行）与「近期亮点」。
+
 ### 新增
 - **Office 能力补齐（4.3 C/G/H/I/J/K）**：
   - `read_excel` 真正支持旧版 `.xls`：改用 `open_workbook_auto` 按扩展名分发，移除“请另存为 .xlsx”的路径；
