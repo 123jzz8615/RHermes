@@ -98,12 +98,12 @@ Provider 名解析优先级：
 `chat_stream` 通过 `UnboundedSender<ApiEvent>` 发：`Usage` / `StreamChunk` / `ToolCalls`；
 DSML 检测：正文里一旦出现 `DSML` 标记，**停止发文本**并累积到 `dsml_buffer`，流末用 `parse_dsml_tool_calls` 解析成 `tool_calls`。
 
-**事件分发现状**：`choice.delta.reasoning_content` 非空时分发 `ApiEvent::Thinking`（`transport.rs:248-256`，SessionRouter `session.rs:511` 与 TUI `tui/mod.rs:962` 均消费）；
-`x-omniroute-*` 响应尾注解析进 `provider_meta`（`transport.rs:207-213`）后，流结束前、`Done` 之前只要任一字段存在就发送 `ApiEvent::ProviderMeta`（`transport.rs:330-339`）。
-`Usage.cached_tokens` / `reasoning_tokens` 字段已解析；TUI 经 `stats.update_from_usage()` 消费 `Usage` 事件（`tui/mod.rs:960`）。
+**事件分发现状**：`choice.delta.reasoning_content` 非空时分发 `ApiEvent::Thinking`（`transport.rs:256`，SessionRouter `session.rs:717` 与 TUI `tui/events.rs:177` 均消费）；
+`x-omniroute-*` 响应尾注解析进 `provider_meta`（`transport.rs:211-220`）后，流结束前、`Done` 之前只要任一字段存在就发送 `ApiEvent::ProviderMeta`（`transport.rs:349-357`）。
+`Usage.cached_tokens` / `reasoning_tokens` 字段已解析；TUI 经 `stats.update_from_usage()` 消费 `Usage` 事件（`tui/events.rs:173` 的 `Usage` 分支）。
 
 ## 已知边界
 
 - **`max_retries()` 硬编码 3**，不受配置影响。
-- **`ProviderMeta` 仅 TUI 直连通道消费**：TUI 有渲染分支（`tui/mod.rs:967`）；SessionRouter 路径 `agent/session.rs:542` 直接丢弃，`EventSink` 也无 `on_provider_meta`，渠道侧看不到路由元数据。
+- **`ProviderMeta` 仅 TUI 直连通道消费**：TUI 有渲染分支（`tui/events.rs:182`）；SessionRouter 路径 `agent/session.rs:748` 直接丢弃，`EventSink` 也无 `on_provider_meta`，渠道侧看不到路由元数据。
 - **`api/mod.rs::DeepSeekClient` 是另一套旧客户端**（未被 `provider/` 使用），属历史遗留。

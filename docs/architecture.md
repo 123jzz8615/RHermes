@@ -1,6 +1,6 @@
 # RHermes 架构总览
 
-> 多 Provider 终端 AI Agent · Rust 2024 edition · **118 个 `.rs` 文件 / 61,225 行** ·
+> 多 Provider 终端 AI Agent · Rust 2024 edition · **118 个 `.rs` 文件 / 62,357 行** ·
 > **38 个内置工具** + MCP 动态 + Wasm 插件 · 自进化技能系统 · Jev 判断层 · 知识库学习
 >
 > 本文对应当前代码：**v0.8.7**（`Cargo.toml`，工作区当前版本）。文中数字为 `wc -l` 口径（含空行），权威计数见 `codegraph.md`。
@@ -51,22 +51,22 @@
 
 | 模块 | 文件 | 行数 | 职责 | 专项文档 |
 |------|:---:|-----:|------|---------|
-| `tools/` | 32 | 14,621 | 工具注册/调度/内置实现（11 域模块）/搜索/Office/审批分级/钩子 | 本文 §六 |
-| `agent/` | 10 | 10,012 | 智能体核心 | `guardrails.md` |
+| `tools/` | 32 | 15,031 | 工具注册/调度/内置实现（11 域模块）/搜索/Office/审批分级/钩子 | 本文 §六 |
+| `agent/` | 10 | 10,478 | 智能体核心 | `guardrails.md` |
 | `channel/` | 12 | 4,750 | 五渠道接入 | `modules/channel.md` · `wechat-setup.md` |
-| `tui/` | 16 | 9,544 | 终端界面（ratatui 0.30 + 渲染缓存，6 域模块） | 本文 §三 |
-| `core/` | 12 | 7,207 | 配置/上下文/折叠账本/路径/HTTP/缓存/归档/会话作用域/工具预装/Secrets/锁恢复 | 本文 §十 |
+| `tui/` | 16 | 9,686 | 终端界面（ratatui 0.30 + 渲染缓存，6 域模块） | 本文 §三 |
+| `core/` | 12 | 7,278 | 配置/上下文/折叠账本/路径/HTTP/缓存/归档/会话作用域/工具预装/Secrets/锁恢复 | 本文 §十 |
 | `knowledge/` | 5 | 2,806 | 知识库存储/图谱/Bento | `learn-*.md` 3 篇 |
 | `mcp/` | 8 | 2,725 | MCP 客户端（三传输 + 工具热刷新 + resources 工具） | `modules/mcp.md` · 本文 §七 |
 | `provider/` | 4 | 1,671 | Provider 池/熔断/粘性调度/加权轮询 | `modules/provider.md` · 本文 §五 |
-| `acp/` | 4 | 1,734 | ACP Agent 协议（stdio JSON-RPC） | `decisions/D26-acp-agent.md` |
-| 根级 | 4 | 3,306 | `lib.rs`(1034) `init.rs`(917) `debug.rs`(351) `main.rs`(4) | 本文 §十 |
+| `acp/` | 4 | 1,752 | ACP Agent 协议（stdio JSON-RPC） | `decisions/D26-acp-agent.md` |
+| 根级 | 4 | 2,306 | `lib.rs`(1034) `init.rs`(917) `debug.rs`(351) `main.rs`(4) | 本文 §十 |
 | `api/` | 1 | 1,192 | OpenAI 兼容请求/响应/事件模型 | 本文 §五 |
-| `gateway/` | 2 | 928 | 守护进程 + 配置向导 | `modules/gateway.md` · 本文 §三 |
+| `gateway/` | 2 | 953 | 守护进程 + 配置向导 | `modules/gateway.md` · 本文 §三 |
 | `plugin/` | 4 | 768 | 统一插件系统（Extism/SKILL.md） | `modules/plugin.md` · 本文 §七 |
 | `judge/` | 3 | 724 | Jev 判断层 | `modules/judge.md` · 本文 §四.7 |
 | `scheduler/` | 1 | 237 | cron 定时任务 | `modules/scheduler.md` · 本文 §三 |
-| **合计** | **118** | **61,225** | | |
+| **合计** | **118** | **62,357** | | |
 
 > 📂 **模块级文档**见 `docs/modules/`：`scheduler.md` · `plugin.md` · `mcp.md` · `provider.md` · `judge.md` · `gateway.md` · `channel.md`。
 
@@ -76,7 +76,7 @@
 
 ### 3.1 `channel/` — 统一通道抽象
 
-`Channel` trait（`channel/mod.rs:118`）：
+`Channel` trait（`channel/mod.rs:120`）：
 
 ```rust
 async fn start(self: Arc<Self>, inbound_tx, shutdown_rx) -> JoinHandle<()>;
@@ -100,28 +100,28 @@ async fn send_typing(...)      // 默认空实现
 | Telegram | ✅ | `getUpdates` 长轮询 + MarkdownV2 + `sendChatAction` typing | **仅 gateway 模式注册** |
 | QQ | ⚠️ | app_id/secret → WSS Gateway + op10/11/0 协议；群 + C2C | 见下「已知缺口」 |
 
-**QQ 已知缺口**：① `gateway setup` 向导不含 QQ（`gateway/setup.rs:232-242` 只写 wechat/wecom/telegram）；`gateway channel list` / `channel enable|disable qq` 与配置模板 `[channels.qq]` 均已支持，凭证走 `.env`；② 仅 gateway 模式注册，TUI 下无法启用。早期版本 `state_connected()` 恒 `false`、心跳任务重复累积的问题已修复（现基于 ChannelState 如实反映，心跳 ticker 按世代退出）。
+**QQ 已知缺口**：① `gateway setup` 向导不含 QQ（`gateway/setup.rs`（向导只有 wechat/wecom/telegram 三问））；`gateway channel list` / `channel enable|disable qq` 与配置模板 `[channels.qq]` 均已支持，凭证走 `.env`；② 仅 gateway 模式注册，TUI 下无法启用。早期版本 `state_connected()` 恒 `false`、心跳任务重复累积的问题已修复（现基于 ChannelState 如实反映，心跳 ticker 按世代退出）。
 
 
-> **模式差异**：TUI 模式只注册 `tui` + `wechat` + `wecom`（`lib.rs:645-657`）；
+> **模式差异**：TUI 模式只注册 `tui` + `wechat` + `wecom`（`lib.rs` 的 TUI 通道注册处）；
 > `telegram` / `qq` 只在 gateway 模式可用。
 
 ### 3.2 `gateway/` — 守护进程
 
-- `rhermes gateway start` → 注册 wechat/wecom/telegram/qq（`mod.rs:144-168`）→ 扫码 → `start_all` → 等 30s 打印中文状态表 → 起 `SessionRouter` + 调度器 + inbound 消费循环。
+- `rhermes gateway start` → 注册 wechat/wecom/telegram/qq（`gateway/mod.rs` 的网关通道注册处）→ 扫码 → `start_all` → 等 30s 打印中文状态表 → 起 `SessionRouter` + 调度器 + inbound 消费循环。
 - 状态文件 `home/channel_status.json` 每 30s 写一次；PID 文件 `home/gateway.pid`；日志 `home/gateway.log`。
 - `gateway stop` 走 `taskkill /F /PID`（Windows）。
-- ✅ `channel_list`（`mod.rs:544`）与 `channel_enable_disable` 均含 qq；⚠️ 仅 `gateway setup` 向导未纳入 QQ（见 §3.1）。
+- ✅ `channel_list`（`gateway/mod.rs:579`）与 `channel_enable_disable` 均含 qq；⚠️ 仅 `gateway setup` 向导未纳入 QQ（见 §3.1）。
 
 ### 3.3 `tui/` — 终端界面
 
-`App`（`tui/mod.rs:199`）持有 `tui_router_mode` / `outbound_rx` / `channel_inbound_tx` / `thinking_buffer` / `show_thinking` 等。
+`App`（`tui/mod.rs:61`）持有 `tui_router_mode` / `outbound_rx` / `channel_inbound_tx` / `thinking_buffer` / `show_thinking` 等。
 - `tui/markdown.rs` — pulldown-cmark 事件流 + syntect 代码高亮（D21；流式输出期间走 `render_plain` 快路径）
 - `tui/qrcode.rs` — `render_ascii_qr` 终端 ASCII 二维码
 - D24：`command_registry.rs`（30 命令统一注册表：本地 22 + Router 8 + InputMode 状态机，含 Approval 审批弹窗模式）/ `composer.rs`（多行输入）/ `selection.rs`（选择弹窗）/ `transcript.rs`（Ctrl+T 完整记录）/ `render_cache.rs`（渲染缓存）
 - 运行中提交排队 `queued_inputs`（Steer 排队：Done / Error / 取消收尾 / 命令回复到达后 `drain_queued_input` 发下一条；Ctrl+C 全停并清空）
 - 审批弹窗：`pending_approval`（`ApiEvent::ApprovalRequest` → `y`/`a`/`n`，等待审批期间不报 stalled）；`render_approval_popup`
-- ✅ `ApiEvent::Thinking`（`mod.rs:962`）累积进 `thinking_buffer`，Done 时一次性展示（生产者见 §5.2）；`ProviderMeta` 分支（`mod.rs:967`）记录 `routed_model` / `latency_ms` 供状态栏（transport 在流结束前发送，见 §5.2）
+- ✅ `ApiEvent::Thinking`（`tui/events.rs:177`）累积进 `thinking_buffer`，Done 时一次性展示（生产者见 §5.2）；`ProviderMeta` 分支（`tui/events.rs:182`）记录 `routed_model` / `latency_ms` 供状态栏（transport 在流结束前发送，见 §5.2）
 
 ### 3.4 `scheduler/` — cron 定时任务
 
@@ -151,11 +151,11 @@ Gateway 模式下从 `config.scheduler.tasks` 读 cron 表达式，`cron::Schedu
 | 进化建议 | 每 5 轮输出一次 |
 | 记忆召回 | limit 5（`search_scoped`：scope = 会话 key；`recall_note` 只作为请求末尾临时 system 消息，不进 log；`/incognito` 跳过） |
 | 记忆写入 | 每轮后台 `distill_memory()` 蒸馏 → `remember_scoped(…, ["auto","distilled"])`；`/incognito` 跳过 |
-| 教学规则 | `KB_TUTOR_BLOCK` 内嵌块（`session.rs:1483`） |
+| 教学规则 | `KB_TUTOR_BLOCK` 内嵌块（`session.rs:1712`） |
 
-### 4.2 `agent/router.rs`（1304 行）— 多会话路由
+### 4.2 `agent/router.rs`（2223 行）— 多会话路由
 
-会话键 `format!("{}:{}", channel, chat_id)`（`router.rs:267` / `:340`，按入站 `channel` + `chat_id` 隔离）。
+会话键 `format!("{}:{}", channel, chat_id)`（`router.rs:356` / `:578`，按入站 `channel` + `chat_id` 隔离）。
 拦截并处理 `/learn` `/stop` `/summary` `/model` `/side`（旁路提问，不写主上下文）`/incognito`（隐身）`/memory forget`（清空本作用域）；承载知识库建库闭环；渠道（非 tui）会话消息落盘 `session_messages`。
 
 **知识库相关常量**：`CHUNK_CHARS = 20000`、小文件全文注入阈值 **24000** 字符、`KB_BUILD_MAX_RETRIES = 3`、`KB_BUILD_MIN_NODES = 5`、`KB_BUILD_HEARTBEAT_SECS = 60`。
@@ -185,10 +185,10 @@ API：`store`（同 scope + 同内容去重）/ `get` / `update`（同步 FTS：
 
 四道工序：**Flatten**（参数压平/还原）、**Scavenge**（从 `<tool_call>` 标签 / ```json 块 / `<think>` 块 / Mistral `[TOOL_CALLS]` 四种来源捞取）、**Truncation**（补全截断 JSON）、**Storm**（抑制相同 (tool,args) 重复调用）。
 
-> ✅ **Flatten 已接入生产路径（v0.8.1）**：`repair_with_api()` 在 Scavenge 之后对含 dot-key 的参数调用 `FlattenRepair::unflatten()` 还原嵌套结构并记录 `RestoredNested`（`repair.rs:555-567`）。
+> ✅ **Flatten 已接入生产路径（v0.8.1）**：`repair_with_api()` 在 Scavenge 之后对含 dot-key 的参数调用 `FlattenRepair::unflatten()` 还原嵌套结构并记录 `RestoredNested`（`repair.rs:560-566`）。
 > ⚠️ `StormSuppression::default()` 是 `5s / 1 次`，而配置默认是 `60s / 3 次`。
 
-### 4.6 `agent/guardrails.rs`（209 行）+ `event_sink.rs`（313 行）
+### 4.6 `agent/guardrails.rs`（211 行）+ `event_sink.rs`（314 行）
 
 - **校验仅两条规则**：工具名存在于 `ToolRegistry`、`required: true` 参数齐全。
 - 失败时 `NudgeBuilder` 构建纠正消息（未知工具时列出**前 20 个**可用工具）。
@@ -213,23 +213,23 @@ API：`store`（同 scope + 同内容去重）/ `get` / `update`（同步 FTS：
 - **调度策略：粘性优先 + 多 Provider 加权轮询（nginx 平滑 WRR）**——上次成功的节点仍健康则直接复用（不消耗 WRR 状态，保证 Agent Loop 工具轮不中途换模型，`pool.rs:263-288`），否则按 weight 平滑轮询、选中即成为新的粘性节点；`weight = 0` 的 provider 排除在轮询之外；全部熔断时返回 `None`。
 - `ProviderEntry.weight` **已生效**：`factory.rs` 读 `[providers.<name>].weight`（主 provider 缺省/0 回落 10，fallback 缺省 1）。
 - **熔断器**三态 Closed / HalfOpen / Open：连续失败 **3** 次断开，冷却 **30s** 后半开，成功复位。
-- 重试：指数退避 `500 × 2^(n-1)` ms，最多 **3** 次（`max_retries()` 硬编码，未关联 `config.request.max_retries`）；`chat()` 与 `chat_stream()` 共用同一套重试语义（`pool.rs:332` / `:383`）；4xx 不重试（408/429 除外）。
+- 重试：指数退避 `500 × 2^(n-1)` ms，最多 **3** 次（`max_retries()` 硬编码，未关联 `config.request.max_retries`）；`chat()` 与 `chat_stream()` 共用同一套重试语义（`pool.rs:369-373` / `:373-378`）；4xx 不重试（408/429 除外）。
 
 ### 5.2 传输（`provider/transport.rs` + `factory.rs`）
 
 **所有 Provider 共用 `DeepSeekTransport`**，统一按 OpenAI 兼容 `/chat/completions` 发送。
-支持的 base_url 映射（`factory.rs:11-24`）：`omniroute` / `openai`·`openrouter` / `deepseek` / `siliconflow` / `zhipu` / `moonshot`·`kimi` / `ollama` / `groq` / `newapi` / `lmstudio`，未知回落 OpenAI。
+支持的 base_url 映射（`factory.rs:13`）：`omniroute` / `openai`·`openrouter` / `deepseek` / `siliconflow` / `zhipu` / `moonshot`·`kimi` / `ollama` / `groq` / `newapi` / `lmstudio`，未知回落 OpenAI。
 
 `chat_stream` 已实现：DSML tool_calls 解析、流式 tool_calls 累积、`x-omniroute-*` 注释元数据解析。
-> ✅ `reasoning_content` 非空时分发 `ApiEvent::Thinking`（`transport.rs:248-256`），SessionRouter（`session.rs:511`）与 TUI（`tui/mod.rs:962`）均有消费。
-> ✅ `x-omniroute-*` 尾注解析进 `provider_meta`（`transport.rs:207-213`）后，流结束前、`Done` 之前只要任一字段存在就发送 `ApiEvent::ProviderMeta`（`transport.rs:330-339`）。
-> ⚠️ `ProviderMeta` 仅 TUI 直连通道消费（`tui/mod.rs:967` 更新状态栏）；SessionRouter 路径 `session.rs:542` 直接丢弃，`EventSink` 也无 `on_provider_meta`，渠道侧看不到路由元数据。
+> ✅ `reasoning_content` 非空时分发 `ApiEvent::Thinking`（`transport.rs:256`），SessionRouter（`session.rs:717`）与 TUI（`tui/events.rs:177`）均有消费。
+> ✅ `x-omniroute-*` 尾注解析进 `provider_meta`（`transport.rs:211-220`）后，流结束前、`Done` 之前只要任一字段存在就发送 `ApiEvent::ProviderMeta`（`transport.rs:349-357`）。
+> ⚠️ `ProviderMeta` 仅 TUI 直连通道消费（`tui/events.rs:182` 更新状态栏）；SessionRouter 路径 `session.rs:748` 直接丢弃，`EventSink` 也无 `on_provider_meta`，渠道侧看不到路由元数据。
 
 ### 5.3 事件模型（`api/mod.rs`）
 
 `ApiEvent`：`StreamChunk` / `ToolCalls` / `Usage` / `Done` / `Error` / `Thinking` / `ProviderMeta` / `Balance`。
 `Usage` 含 `cached_tokens` / `reasoning_tokens`；`ChatRequest` 含 `reasoning_effort`。
-> ⚠️ `api/mod.rs:509` 里的 `DeepSeekClient`（含 `impl Transport`）**生产代码无引用**（仅本文件单测使用），与 `provider::DeepSeekTransport` 重复。
+> ⚠️ `api/mod.rs:516` 里的 `DeepSeekClient`（含 `impl Transport`）**生产代码无引用**（仅本文件单测使用），与 `provider::DeepSeekTransport` 重复。
 > `default_tools()` 已标 `#[deprecated]`；`all_tool_defs()` 未初始化时改为从内置注册表动态生成，不再使用 17 项旧快照。
 
 ---
@@ -485,9 +485,9 @@ rhermes                       # TUI
 |----|------|------|
 | ~~`cost.rs` 五机制~~ | ~~`src/cost.rs`~~ | ✅ **已于 v0.7.36（`47ba060`）整体删除**（560 行全项目零引用）；成本统计由 `api::Usage` 承担 |
 | ~~Repair 的 Flatten 工序~~ | `agent/repair.rs` | ✅ **v0.8.1 已接生产**：repair_with_api 对含 dot-key 的参数自动 unflatten（RestoredNested），配 2 条单测 |
-| `ApiEvent::Thinking` | `provider/transport.rs:248` | ✅ 已接通：非空 `reasoning_content` 分发，SessionRouter（`session.rs:511`）与 TUI（`tui/mod.rs:962`）均消费 |
-| `ApiEvent::ProviderMeta` | `provider/transport.rs:330` | ✅ transport 已在流结束前发送（原为空 `if` 块，已补齐）；⚠️ SessionRouter 路径 `session.rs:542` 直接丢弃、`EventSink` 无 `on_provider_meta`，仅 TUI 直连通道消费 |
-| `DeepSeekClient` | `api/mod.rs:509` | ⚠️ 生产代码无引用（仅单测使用），与 `provider::DeepSeekTransport` 重复 |
+| `ApiEvent::Thinking` | `provider/transport.rs:256` | ✅ 已接通：非空 `reasoning_content` 分发，SessionRouter（`session.rs:717`）与 TUI（`tui/events.rs:177`）均消费 |
+| `ApiEvent::ProviderMeta` | `provider/transport.rs:349` | ✅ transport 已在流结束前发送（原为空 `if` 块，已补齐）；⚠️ SessionRouter 路径 `session.rs:748` 直接丢弃、`EventSink` 无 `on_provider_meta`，仅 TUI 直连通道消费 |
+| `DeepSeekClient` | `api/mod.rs:516` | ⚠️ 生产代码无引用（仅单测使用），与 `provider::DeepSeekTransport` 重复 |
 | ~~`OutboundMessage`~~ | ~~`channel/types.rs`~~ | ✅ 已随编译告警清理批次删除（零引用） |
 | ~~`ProviderEntry.weight`~~ | `provider/pool.rs` | ✅ 已生效：平滑加权轮询读取该权重（`[providers.<name>].weight` 可配，缺省主 10 / 备 1） |
 | ~~Web 通道~~ | — | ✅ **v0.8.2 已整体删除**（半成品、无调用方；如需浏览器端可基于 gateway 重建） |

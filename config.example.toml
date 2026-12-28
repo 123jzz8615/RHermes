@@ -1,83 +1,306 @@
-# ── 搜索引擎配置 ──
-[search]
-# 搜索超时（秒）
-timeout_secs = 15
-# 搜索结果缓存大小
-cache_size = 100
-# 缓存 TTL（秒）
-cache_ttl_secs = 600
+# RHermes 配置文件
+#
+# 首次使用: rhermes config init 生成此文件
+# API Key 等敏感信息请放在同目录的 .env 文件中
+#
 
-# ── 网络代理 ──
-[proxy]
-# 三种模式：
-#   "all"   — 所有请求走代理
-#   "off"   — 不使用代理
-#   "auto"  — 按 rules 各自决定
-mode = "auto"
-# 代理 URL（支持 http:// 和 socks5://）
-# url = "socks5://127.0.0.1:1080"
+# ── API 配置（向后兼容，等价于 [providers.deepseek]）──
+[api]
+# 模型名称
+model = "deepseek-v4-flash"
+# API 基础 URL（DeepSeek: https://api.deepseek.com, 智谱: https://open.bigmodel.cn/api/paas/v4, OpenAI: https://api.openai.com/v1）
+base_url = "https://api.deepseek.com"
 
-# 不走代理的域名/IP
-no_proxy = [
-    "api.deepseek.com",
-    "open.bigmodel.cn",
-    "*.weixin.qq.com",
-    "qyapi.weixin.qq.com",
-    "localhost",
-    "127.0.0.1",
-]
+# ── 多 Provider 配置 ──
+# 每个 Provider 对应一个 AI 服务商，格式: [providers.{name}]
+# API Key 从 .env 读取: {NAME}_API_KEY=xxx
+# 支持的 provider: deepseek, openai, zhipu, siliconflow, moonshot, ollama 等
+[providers.deepseek]
+# API 协议类型: openai（默认）/ anthropic / gemini / ollama
+api_type = "openai"
+# 可选覆盖 base_url 和 model:
+# base_url = "https://api.deepseek.com"
+# model = "deepseek-v4-flash"
+# 加权轮询权重（缺省 1；主 provider 建议更高如 10，0 = 不参与分流）
+# weight = 1
 
-# 功能开关（仅 mode="auto" 时生效）
-[proxy.rules]
-llm = true               # AI API（DeepSeek/GLM 由 no_proxy 排除）
-web_search = true         # 搜索工具（DDG 国内不可达）
-web_fetch = true          # 网页抓取（国内域名由 no_proxy 排除）
-wechat = false            # 微信通道
-wecom = false             # 企业微信
-telegram = true           # Telegram 通道（国内不可达）
-qq = false                # QQ 通道（api.sgroup.qq.com 国内可直连）
-command = false           # 子进程 HTTP_PROXY 注入
+# 示例：更多 Provider 配置（取消注释启用）
+# [providers.zhipu]
+# api_type = "openai"
+# base_url = "https://open.bigmodel.cn/api/paas/v4"
+# model = "glm-5.1"
 
-# ── QQ 官方 Bot 通道 ──
-[channels.qq]
+# [providers.openai]
+# api_type = "openai"
+# base_url = "https://api.openai.com/v1"
+# model = "gpt-4o"
+
+# ── 请求配置 ──
+[request]
+# API 请求超时（秒）
+timeout_secs = 60
+# 请求失败最大重试次数
+max_retries = 3
+
+# ── Jev 判断层（D18，详见 docs/decisions/D18-jev-judge.md）──
+# 高频结构化判断（如记忆保存过滤）；未启用时全部走原有行为
+# API Key 放同目录 .env: TYPESAFE_API_KEY=xxx
+[jev]
 enabled = false
-# AppID/AppSecret 放同目录 .env：QQ_BOT_APP_ID / QQ_BOT_APP_SECRET
-allowed_groups = []       # 群 openid 白名单（空=全部允许）
-allow_private_chat = true # 允许 C2C 私聊
-# sandbox = false         # 沙箱环境（调试用）
+# 模型（阈值调优后应锁定版本；内网 Ollama 如 winnow:e4b）
+model = "jev-latest"
+# 端点（官方 https://api.typesafe.ai；内网 Ollama 兼容端点均可）
+base_url = "https://api.typesafe.ai"
+timeout_secs = 5
+min_confidence = 0.6
 
-# ── 记忆与笔记 ──
+# ── 记忆与笔记配置 ──
 [memory]
-# MEMORY.md 最大字符数（超出后自动删除最旧条目）
+# MEMORY.md 最大字符数（超出后自动删除旧条目）
 max_memory_md_chars = 2200
 # USER.md 最大字符数
 max_user_md_chars = 1375
 # 是否启用用户画像文件（USER.md）
 user_profile_enabled = true
-# 是否启用每轮记忆蒸馏（每轮额外一次 LLM 调用；关掉后普通对话不再自动写记忆，
-# memory 工具 / /note 不受影响）
+# 是否启用每轮记忆蒸馏（额外一次 LLM 调用；关掉则不自动写记忆）
 distill_enabled = true
 
+# ── 调试配置 ──
+[debug]
+# 是否启用调试追踪
+enabled = false
+# 调试环缓冲区大小（条数）
+buffer_size = 500
+
+# ── 显示与截断配置 ──
+[display]
+# 工具返回结果最大字符数（超出后截断）
+tool_result_max_chars = 15000
+# read_pdf 预览最大字符数
+read_pdf_max_chars = 30000
+
+# ── TUI 主题（/theme 可切换，详见 docs/tui-themes.md）──
+[ui]
+# 内置：default / light / nord / gruvbox-dark
+# 自定义：放到 home/themes/<名字>.toml，此处填文件名
+theme = "default"
+
+# ── 模型计价（元 / 百万 token；状态栏金额为估算值）──
+# 按模型名配置三档单价；未列出的模型回落到内置默认价
+# 模型名含点号时需加引号，如 [pricing.models."glm-4.7"]
+[pricing.models.deepseek-v4-flash]
+# 缓存未命中的输入价
+input = 1.08
+# 缓存命中的输入价
+cache_hit = 0.108
+# 输出价
+output = 4.32
+
+# ── Agent 行为配置 ──
+[agent]
+# Agent Loop 最大轮次（工具调用次数上限）
+max_rounds = 50
+# 上下文压缩阈值比例（0.0~1.0，达到后触发压缩）
+compression_ratio = 0.8
+# 自动技能提炼间隔（工具调用次数，0=禁用）
+creation_nudge_interval = 15
+# 自动记忆提炼间隔（对话轮次，0=禁用）
+memory_nudge_interval = 10
+# 默认 Provider 名称（如 "deepseek" / "zhipu"，空则根据模型名自动推断）
+# default_provider = ""
+# 安全工作目录（Agent 文件操作限制在此目录下，空=不限制）
+# workspace = ""
+# 命令白名单（如 ["ls", "cat", "git", "cargo"]，空=不限制）
+# command_allowed_prefixes = ["ls", "cat", "git"]
+command_require_confirm = true
+# 启动时把 uv/Node.js 预装到 home/bin，并加入 run_command 子进程 PATH
+# 默认 false：需要联网下载，请在 rhermes init 向导里主动开启
+bootstrap_tools = false
+
+
 # ── 审批分级（Approval Gate）──
-[approval]
+# 风险档：只读 / 写入 / 执行 / 联网；只读档恒放行，不询问
 # 策略：legacy=不启用闸门（默认，行为同改造前）· ask=危险档询问 · auto=放行 · deny=拒绝
+[approval]
 mode = "legacy"
 # 不询问直接放行的工具名（即使属于危险档），如 ["run_command"]
 # allow_tools = []
 # 询问超时秒数（超时按拒绝处理；0 = 不超时）
 timeout_secs = 120
-
 # 按来源覆盖（来源 = session key 前缀：tui / acp / telegram / wechat / wecom / qq）
 # [approval.origins]
 # tui = "ask"
 # telegram = "deny"
 
 # ── 生命周期钩子（Hooks）──
-[hooks]
-# 工具执行前：退出码非 0 → 拒绝本次调用（输出摘要回给模型）
+# 在工具调用前后执行 shell 命令；空字符串 = 不启用（默认）
 # 环境变量：RHERMES_TOOL / RHERMES_TOOL_ARGS / RHERMES_ORIGIN
+#           （post 另有 RHERMES_TOOL_OK / RHERMES_TOOL_OUTPUT）
+# pre_tool_use 退出码非 0 → 拒绝本次调用（输出摘要回给模型）
+[hooks]
 # pre_tool_use = ""
-# 工具执行后：只观测/记录（另有 RHERMES_TOOL_OK / RHERMES_TOOL_OUTPUT）
 # post_tool_use = ""
 # 钩子超时秒数（超时：pre 按拒绝、post 忽略；0 = 不超时）
 timeout_secs = 10
+
+# ── Context 折叠配置（D23，详见 docs/decisions/D23-context-fold.md）──
+[context]
+# 上下文窗口大小（token 估算口径）
+window_tokens = 128000
+# 压缩阈值比例（原 [agent].compression_ratio 迁移至此；兼容压缩路径自检阈值）
+compress_ratio = 0.8
+# 软 nudge 阈值（超过注入折叠引导 system 消息，每 3 轮最多一次）
+nudge_ratio = 0.6
+# 硬兜底阈值（超过自动折叠最老可折叠范围）
+hard_ratio = 0.9
+
+# ── Provider Pool 配置（熔断器）──
+[provider_pool]
+# 熔断器阈值：连续失败 N 次后断开该 Provider
+circuit_breaker_threshold = 3
+# 熔断器冷却时间（秒）
+circuit_breaker_cooldown_secs = 30
+
+# ── 消息通道配置 ──
+
+# 企业微信智能机器人通道（长连接，免回调，无需公网）
+[channels.wecom]
+enabled = false
+# 机器人 BotID（企微管理后台 → 智能机器人 → 创建，选择「使用长连接」）
+bot_id = ""
+# Secret 放同目录 .env: WECOM_BOT_SECRET=xxx（仅创建时可见）
+# 允许的发送者列表（空=全部允许）
+# allow_from = []
+# 长连接网关（默认官方，一般不用改）
+# ws_url = "wss://openws.work.weixin.qq.com"
+
+# 微信个号 iLink Bot 通道
+[channels.wechat]
+enabled = false
+# 代理地址（可选，支持 http:// 和 socks5://）
+# proxy = "socks5://127.0.0.1:1080"
+poll_interval_secs = 2
+# Token 刷新后自动保存路径
+token_path = "home/wechat_token.txt"
+
+# Telegram Bot 通道
+[channels.telegram]
+enabled = false
+# Bot Token 请在 .env 中设置 TELEGRAM_BOT_TOKEN
+# allowed_chats = []
+poll_timeout_secs = 30
+
+# QQ 官方 Bot 通道（群聊 + C2C 私聊）
+[channels.qq]
+enabled = false
+# AppID/AppSecret 放同目录 .env: QQ_BOT_APP_ID / QQ_BOT_APP_SECRET
+# 允许的群 openid 白名单（空=全部允许）
+# allowed_groups = []
+allow_private_chat = true
+# 沙箱环境（调试用）
+# sandbox = false
+
+# ── 网络代理 ──
+[proxy]
+# 代理模式: "all"（全部走代理）/ "off"（不走代理）/ "auto"（按 rules 决定）
+mode = "auto"
+# 代理 URL（支持 http:// 和 socks5://），取消注释启用
+# url = "socks5://127.0.0.1:1080"
+# 不走代理的域名/IP（支持 *. 通配符，推荐配置：）
+# no_proxy = [
+#     "api.deepseek.com",
+#     "open.bigmodel.cn",
+#     "*.weixin.qq.com",
+#     "qyapi.weixin.qq.com",
+#     "localhost",
+#     "127.0.0.1",
+# ]
+
+# 功能开关（仅 mode="auto" 时生效）
+[proxy.rules]
+llm = true   # AI API 请求（DeepSeek/GLM 由 no_proxy 排除）
+web_search = true   # 搜索工具（DDG/Serper，国内不可达）
+web_fetch = true   # 网页抓取（国内域名由 no_proxy 排除）
+wechat = false   # 微信通道
+wecom = false   # 企业微信
+telegram = true   # Telegram 通道（国内不可达）
+qq = false   # QQ 通道（api.sgroup.qq.com 国内可直连）
+command = false   # 子进程 HTTP_PROXY 环境变量注入
+
+# ── Gateway 守护进程配置 ──
+[gateway]
+# 是否启用 gateway 模式
+enabled = false
+# 启动时自动启用的通道列表
+channels = ["wechat"]
+# PID 文件路径
+pid_file = "home/gateway.pid"
+# 日志文件路径
+log_file = "home/gateway.log"
+
+# ── 定时任务调度器 ──
+[scheduler]
+enabled = false
+# 最多同时执行的任务数
+max_concurrent_tasks = 5
+
+# 定时任务示例：
+# [[scheduler.tasks]]
+# name = "morning_standup"
+# cron = "0 0 9 * * 1-5"  # 6 段式：秒 分 时 日 月 周（cron 0.13，5 段会解析失败）
+# prompt = "梳理昨天的工作，列出今天的待办"
+# target = ""  # 可选 "channel:chat_id"
+# enabled = true
+
+# ── WASM 插件配置 ──
+[wasm]
+enabled = false
+# 插件目录
+plugins_dir = "plugins"
+# 单个插件执行超时（毫秒）
+timeout_ms = 30000
+# 允许的最大内存（字节）
+max_memory = 33554432
+
+# ── MCP 客户端配置 ──
+[mcp]
+enabled = false
+# Sampling 能力（允许 MCP Server 通过 Agent 发起 LLM 请求，默认关闭）
+sampling_enabled = false
+# Sampling 请求的 max_tokens 上限
+sampling_max_tokens = 1024
+
+# MCP Server 示例配置（取消注释启用）：
+# [mcp.servers.fs]
+# command = "npx"
+# args = ["-y", "@anthropic/mcp-server-filesystem", "/path/to/dir"]
+
+# ── 搜索引擎配置 ──
+[search]
+# Serper API Key 请在 .env 中设置 SERPER_API_KEY
+# 搜索超时（秒）
+timeout_secs = 15
+# 搜索缓存大小（条数）
+cache_size = 100
+# 缓存 TTL（秒）
+cache_ttl_secs = 600
+
+# ── LiteParse 文档解析配置 ──
+[liteparse]
+# 是否启用文档解析工具（PDF/DOCX/XLSX/PPTX/图片）
+enabled = true
+# OCR 语言（Tesseract 格式: eng / chi_sim / chi_sim+eng）
+ocr_language = "eng"
+# 默认输出格式: markdown / text / json
+default_format = "markdown"
+# 最大页数（防止超大文档消耗过多 token）
+max_pages = 50
+# 渲染 DPI（截图和 OCR 用）
+dpi = 150
+# 是否启用 OCR（本构建不含 Tesseract，需配置下方 ocr_server_url）
+ocr_enabled = false
+# tessdata 目录路径（可选）
+tessdata_path = ""
+# 远程 OCR 服务 URL（可选）
+ocr_server_url = ""
+

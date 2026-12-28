@@ -11,7 +11,7 @@
 > | 已修正的偏差明细 | `docs/doc-code-audit-report.md` |
 >
 > 已知与现版的主要出入举例：
-> - 规模：v0.3.0 的「54+ 文件」→ 现 **83 个 `.rs` / 38,732 行**（v0.8.2，`wc -l` 口径，权威数字见 `docs/codegraph.md`）
+> - 规模：v0.3.0 的「54+ 文件」→ 现 **118 个 `.rs` / 62,357 行**（v0.8.7，`wc -l` 口径，权威数字见 `docs/codegraph.md`）
 > - 工具：「内置工具仍为 17 个」→ 现 **38 个**（含 `kb_*` / Office / liteparse / BCP / `run_plugin`）
 > - Provider：v0.3.0 写「加权轮询」一度实为主 provider 优先；现版为 **多 Provider 平滑加权轮询 + 熔断**（`weight` 经 `[providers.<name>].weight` 可配）
 > - 本文未涵盖：`/learn` 知识库学习、Jev 判断层（D18）、Gateway 通道扩展
@@ -659,7 +659,10 @@ pub trait EventSink: Send + Sync {
 > `[hooks]`（`pre_tool_use` / `post_tool_use` / `timeout_secs`，生命周期钩子，默认空 = 不启用）。
 > 完整最新模板以 `rhermes config init` 生成为准（22 个配置段）。
 
-### config.toml 完整示例（v0.3.0）
+### config.toml 完整示例（当前版本，节选）
+
+> 完整带注释模板由 `rhermes config init` 生成（22 个配置段），仓库根的
+> `config.example.toml` 就是同一份产物。下面只摘常用段，字段名与 `src/core/config.rs` 一致。
 
 ```toml
 [api]
@@ -667,86 +670,78 @@ model = "deepseek-v4-flash"
 base_url = "https://api.deepseek.com"
 
 [providers.deepseek]
-api_key_env = "DEEPSEEK_API_KEY"
-base_url = "https://api.deepseek.com"
-models = ["deepseek-v4-flash", "deepseek-v4-pro"]
-
-[providers.openai]
-api_key_env = "OPENAI_API_KEY"
-base_url = "https://api.openai.com/v1"
-models = ["gpt-4o", "gpt-4o-mini"]
-
-[providers.ollama]
-base_url = "http://localhost:11434/v1"
-models = ["qwen2.5:7b"]
+api_type = "openai"
+# API Key 从同目录 .env 读：DEEPSEEK_API_KEY=xxx
+# weight = 10            # 加权轮询权重（0 = 不参与分流）
 
 [request]
-max_rounds = 50
+timeout_secs = 60
 max_retries = 3
-compression_ratio = 0.8
+
+[memory]
+max_memory_md_chars = 2200
+max_user_md_chars = 1375
+user_profile_enabled = true
+distill_enabled = true     # 每轮蒸馏入库（额外一次 LLM 调用），可关
+
+[approval]
+mode = "legacy"            # legacy（默认，不启用闸门）/ ask / auto / deny
+timeout_secs = 120         # 询问超时按拒绝；0 = 不超时
+# [approval.origins]
+# tui = "ask"
+
+[hooks]
+# pre_tool_use = ""        # 退出码非 0 → 拒绝本次调用
+# post_tool_use = ""       # 只观测/记录
+timeout_secs = 10
 
 [provider_pool]
-failure_threshold = 3
-cooldown_secs = 30
-max_retries = 3
-
-[agent]
-tool_result_max_chars = 15000
-read_pdf_max_chars = 30000
-max_memory_md_chars = 2200
-
-[proxy]
-mode = "auto"
-url = "http://127.0.0.1:7890"
-no_proxy = ["localhost", "127.0.0.1"]
-
-[proxy.rules]
-llm = true
-web_search = false
-wechat = false
+circuit_breaker_threshold = 3
+circuit_breaker_cooldown_secs = 30
 
 [channels.wecom]
 enabled = false
-corp_id = ""
-agent_id = ""
-secret_env = "WECOM_SECRET"
+bot_id = ""
+# Secret 放 .env：WECOM_BOT_SECRET=xxx
 
 [channels.wechat]
 enabled = false
-token_path = ""
-poll_interval = 3
+token_path = "home/wechat_token.txt"
+poll_interval_secs = 2
 
 [channels.telegram]
 enabled = false
-bot_token_env = "TG_BOT_TOKEN"
-allowed_chats = []
+# Token 放 .env：TELEGRAM_BOT_TOKEN=xxx
+
+[channels.qq]
+enabled = false
+allow_private_chat = true
+# AppID/AppSecret 放 .env：QQ_BOT_APP_ID / QQ_BOT_APP_SECRET
+
+[proxy]
+mode = "auto"              # all / off / auto
+
+[proxy.rules]
+llm = true
+web_search = true
+web_fetch = true
+command = false
 
 [gateway]
-pid_file = "rhermes-gateway.pid"
-log_file = "rhermes-gateway.log"
+enabled = false
+channels = ["wechat"]
 
 [mcp]
-enabled = true
-
-[[mcp.servers]]
-name = "filesystem"
-command = "npx"
-args = ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/allowed"]
-auto_start = true
-
-[[mcp.servers]]
-name = "github"
-command = "npx"
-args = ["-y", "@modelcontextprotocol/server-github"]
-env = { GITHUB_PERSONAL_ACCESS_TOKEN = "ghp_xxx" }
+enabled = false
+# [mcp.servers.fs]
+# command = "npx"
+# args = ["-y", "@anthropic/mcp-server-filesystem", "/path/to/dir"]
 
 [search]
-serper_api_key_env = "SERPER_API_KEY"
-cache_ttl_secs = 300
-rate_limit_secs = 1
+timeout_secs = 15
+cache_size = 100
+cache_ttl_secs = 600
 ```
-
----
 
 ## 15. 内置工具参考
 

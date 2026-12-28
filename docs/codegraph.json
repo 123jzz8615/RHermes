@@ -3,9 +3,9 @@
   "generated": "2026-12-28",
   "totals": {
     "files": 118,
-    "lines": 61225,
-    "pub_fns": 614,
-    "tests": 762,
+    "lines": 62357,
+    "pub_fns": 624,
+    "tests": 781,
     "traits": [
       "Approver",
       "Channel",
@@ -21,7 +21,7 @@
   "modules": {
     "acp": {
       "files": 4,
-      "lines": 1734,
+      "lines": 1752,
       "pub_fns": 11,
       "tests": 7,
       "traits": [],
@@ -35,9 +35,9 @@
     },
     "agent": {
       "files": 10,
-      "lines": 10012,
-      "pub_fns": 109,
-      "tests": 126,
+      "lines": 10478,
+      "pub_fns": 117,
+      "tests": 133,
       "traits": [
         "EventSink"
       ],
@@ -78,9 +78,9 @@
     },
     "core": {
       "files": 12,
-      "lines": 7207,
+      "lines": 7278,
       "pub_fns": 104,
-      "tests": 115,
+      "tests": 117,
       "traits": [],
       "deps": [
         "tui"
@@ -96,7 +96,7 @@
     },
     "gateway": {
       "files": 2,
-      "lines": 928,
+      "lines": 953,
       "pub_fns": 2,
       "tests": 0,
       "traits": [],
@@ -207,9 +207,9 @@
     },
     "tools": {
       "files": 32,
-      "lines": 14621,
-      "pub_fns": 83,
-      "tests": 189,
+      "lines": 15031,
+      "pub_fns": 85,
+      "tests": 196,
       "traits": [
         "Approver",
         "Tool",
@@ -225,9 +225,9 @@
     },
     "tui": {
       "files": 16,
-      "lines": 9544,
+      "lines": 9686,
       "pub_fns": 82,
-      "tests": 170,
+      "tests": 173,
       "traits": [],
       "deps": [
         "agent",
@@ -256,7 +256,7 @@
       "tests": 0
     },
     "acp/mod.rs": {
-      "lines": 842,
+      "lines": 860,
       "deps": [
         "agent",
         "tools"
@@ -354,10 +354,10 @@
       "tests": 6
     },
     "agent/memory.rs": {
-      "lines": 1586,
+      "lines": 1731,
       "deps": [],
       "mods": [],
-      "pub_fns": 25,
+      "pub_fns": 29,
       "pub_structs": [
         "MemoryType",
         "MemoryEntry",
@@ -367,7 +367,7 @@
         "MemoryError"
       ],
       "pub_traits": [],
-      "tests": 25
+      "tests": 28
     },
     "agent/mod.rs": {
       "lines": 22,
@@ -409,7 +409,7 @@
       "tests": 20
     },
     "agent/router.rs": {
-      "lines": 2059,
+      "lines": 2223,
       "deps": [
         "agent",
         "channel",
@@ -418,15 +418,16 @@
         "tools"
       ],
       "mods": [],
-      "pub_fns": 8,
+      "pub_fns": 11,
       "pub_structs": [
+        "RouterTurn",
         "SessionRouter"
       ],
       "pub_traits": [],
-      "tests": 20
+      "tests": 22
     },
     "agent/session.rs": {
-      "lines": 2680,
+      "lines": 2837,
       "deps": [
         "agent",
         "api",
@@ -435,14 +436,14 @@
         "tools"
       ],
       "mods": [],
-      "pub_fns": 22,
+      "pub_fns": 23,
       "pub_structs": [
         "CancelSignal",
         "SessionConfig",
         "AgentSession"
       ],
       "pub_traits": [],
-      "tests": 25
+      "tests": 27
     },
     "agent/skill.rs": {
       "lines": 1051,
@@ -707,7 +708,7 @@
       "tests": 0
     },
     "core/config.rs": {
-      "lines": 2866,
+      "lines": 2904,
       "deps": [],
       "mods": [],
       "pub_fns": 10,
@@ -749,7 +750,7 @@
         "KnowledgeConfig"
       ],
       "pub_traits": [],
-      "tests": 26
+      "tests": 27
     },
     "core/context.rs": {
       "lines": 2258,
@@ -852,16 +853,16 @@
       "tests": 4
     },
     "core/secrets.rs": {
-      "lines": 458,
+      "lines": 484,
       "deps": [],
       "mods": [],
       "pub_fns": 15,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 12
+      "tests": 13
     },
     "core/session_scope.rs": {
-      "lines": 230,
+      "lines": 237,
       "deps": [
         "core",
         "tui"
@@ -900,7 +901,7 @@
       "tests": 6
     },
     "gateway/mod.rs": {
-      "lines": 652,
+      "lines": 677,
       "deps": [
         "channel",
         "core"
@@ -1348,13 +1349,13 @@
       "tests": 1
     },
     "tools/approval.rs": {
-      "lines": 503,
+      "lines": 576,
       "deps": [
         "api",
         "core"
       ],
       "mods": [],
-      "pub_fns": 7,
+      "pub_fns": 8,
       "pub_structs": [
         "RiskTier",
         "Decision",
@@ -1365,7 +1366,7 @@
       "pub_traits": [
         "Approver"
       ],
-      "tests": 10
+      "tests": 11
     },
     "tools/bcp_tools.rs": {
       "lines": 846,
@@ -1397,7 +1398,7 @@
       "tests": 0
     },
     "tools/builtin_tests.rs": {
-      "lines": 1657,
+      "lines": 1791,
       "deps": [
         "core",
         "tools"
@@ -1406,7 +1407,7 @@
       "pub_fns": 0,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 64
+      "tests": 68
     },
     "tools/delegate.rs": {
       "lines": 59,
@@ -1422,7 +1423,7 @@
       "tests": 0
     },
     "tools/dispatcher.rs": {
-      "lines": 914,
+      "lines": 938,
       "deps": [
         "core",
         "tools"
@@ -1436,7 +1437,7 @@
       "tests": 17
     },
     "tools/exec.rs": {
-      "lines": 188,
+      "lines": 194,
       "deps": [
         "tools"
       ],
@@ -1467,15 +1468,15 @@
       "tests": 0
     },
     "tools/hooks.rs": {
-      "lines": 170,
+      "lines": 222,
       "deps": [],
       "mods": [],
-      "pub_fns": 1,
+      "pub_fns": 2,
       "pub_structs": [
         "HookOutcome"
       ],
       "pub_traits": [],
-      "tests": 4
+      "tests": 6
     },
     "tools/kb.rs": {
       "lines": 587,
@@ -1499,7 +1500,7 @@
       "tests": 0
     },
     "tools/liteparse.rs": {
-      "lines": 849,
+      "lines": 857,
       "deps": [
         "core",
         "tools"
@@ -1515,7 +1516,7 @@
       "tests": 12
     },
     "tools/memory.rs": {
-      "lines": 279,
+      "lines": 314,
       "deps": [
         "tools"
       ],
@@ -1754,7 +1755,7 @@
       "tests": 0
     },
     "tools/security.rs": {
-      "lines": 615,
+      "lines": 693,
       "deps": [],
       "mods": [],
       "pub_fns": 0,
@@ -1858,7 +1859,7 @@
       "tests": 8
     },
     "tui/commands.rs": {
-      "lines": 1260,
+      "lines": 1266,
       "deps": [
         "channel",
         "knowledge"
@@ -1883,7 +1884,7 @@
       "tests": 20
     },
     "tui/events.rs": {
-      "lines": 291,
+      "lines": 294,
       "deps": [
         "api"
       ],
@@ -1894,7 +1895,7 @@
       "tests": 0
     },
     "tui/input.rs": {
-      "lines": 710,
+      "lines": 758,
       "deps": [
         "channel",
         "core"
@@ -1917,7 +1918,7 @@
       "tests": 17
     },
     "tui/mod.rs": {
-      "lines": 834,
+      "lines": 818,
       "deps": [
         "agent",
         "api",
@@ -1953,7 +1954,7 @@
       "tests": 0
     },
     "tui/mod_tests.rs": {
-      "lines": 1544,
+      "lines": 1644,
       "deps": [
         "api",
         "tools"
@@ -1962,7 +1963,7 @@
       "pub_fns": 0,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 82
+      "tests": 85
     },
     "tui/qrcode.rs": {
       "lines": 99,
@@ -2046,7 +2047,7 @@
       "tests": 0
     },
     "tui/views.rs": {
-      "lines": 700,
+      "lines": 701,
       "deps": [],
       "mods": [],
       "pub_fns": 0,

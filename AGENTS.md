@@ -12,7 +12,7 @@ DeepSeek API 驱动的终端 AI Agent，Context 折叠账本（可逆压缩）�
 |------|------|
 | `cargo build` | 编译 debug |
 | `cargo build --release` | 编译 release |
-| `cargo test` | 运行全部 760 个测试（758 单测 + 2 集成；另有 3 个 jev 测试需凭证默认忽略） |
+| `cargo test` | 运行全部 779 个测试（777 单测 + 2 集成；另有 3 个 jev 测试需凭证默认忽略） |
 
 ### 应用命令
 
@@ -77,9 +77,9 @@ src/
 ├── gateway/          守护进程模式
 ├── judge/            Jev 判断层 (D18: 门面 + 客户端 + 类型；纯增益非硬依赖, 失败即回退)
 ├── tui/             ratatui 终端 UI
-│   ├── mod.rs       主界面与事件循环 (~4500 行；含 D27 主题接线与 `/theme` 命令)
+│   ├── mod.rs       主界面与事件循环（App 结构体 + run 主循环 + 会话 IO；其余拆到 types/commands/input/views/events）
 │   ├── theme.rs     主题系统 (D27: Palette 26 token / 内置预设 / extends 加载 / 定向持久化)
-│   ├── command_registry.rs  命令注册表 (D24: 25 项统一管理 + InputMode 状态机)
+│   ├── command_registry.rs  命令注册表 (D24: 30 项统一管理 + InputMode 状态机，含 Approval 审批弹窗模式)
 │   ├── composer.rs  多行输入 composer (D24: 软折行/粘贴/历史)
 │   ├── selection.rs 选择弹窗 (D24: /model use 提供商切换)
 │   ├── transcript.rs 完整会话记录弹窗 (D24 P4: Ctrl+T 快照+完整工具输出)

@@ -157,7 +157,7 @@
 - **功能点**：
   - `config.toml` — 非敏感配置（模型/地址/超时/通道/MCP/搜索/代理等）
   - `.env` — 敏感配置（API Key / Bot Token / Secret）
-  - 所有配置结构：API、Provider、请求超时、记忆、调试、显示、Agent行为、熔断器、通道(企业微信/微信/Telegram/QQ)、代理、Gateway、定时任务、WASM插件、MCP客户端、搜索引擎、LiteParse
+  - 22 个配置段：`api` / `providers` / `request` / `jev` / `memory` / `debug` / `display` / `ui` / `pricing` / `agent` / `approval` / `hooks` / `context` / `provider_pool` / `channels`（企业微信/微信/Telegram/QQ）/ `proxy` / `gateway` / `scheduler` / `wasm` / `mcp` / `search` / `liteparse`
   - 生成带注释的配置模板
   - API Key 写入 `.env`，永不落入 `config.toml`
   - 自动检测配置文件不存在时返回默认值
@@ -190,7 +190,7 @@
 
 ### 2.7 Secrets 只写不读（`core/secrets.rs`）
 - **描述**：密钥仓库（复用 `<exe_dir>/.env`），值不回显、不进对话上下文，只注入 `run_command` 子进程环境变量
-- **源文件**：`src/core/secrets.rs`（解析 / upsert / remove / list）+ `src/lib.rs` 的 `rhermes secret` 子命令 + `src/tools/builtin.rs`（`run_command` 注入）
+- **源文件**：`src/core/secrets.rs`（解析 / upsert / remove / list / 名单）+ `src/lib.rs` 的 `rhermes secret` 子命令 + `src/tools/exec.rs`（`run_command` 注入）+ `src/tools/security.rs`（名单缺失时的空注入语义）
 - **功能点**：
   - CLI：`rhermes secret set <NAME>`（隐藏输入，或 `--value`）/ `list`（只列名字）/ `remove <NAME>`
   - `.env` 在受保护文件名单（read_file / search_content 等读不到）；`list`/`set` 从不打印值
@@ -630,13 +630,13 @@ rhermes secret remove <NAME>    # 删除密钥
 
 | 维度 | 数量 |
 |------|------|
-| 顶层模块 | 14 个目录 + debug.rs / init.rs / lib.rs / main.rs |
-| 代码规模 | 118 个 `.rs` / 61,225 行（2026-12-28，`wc -l` 口径，见 `docs/codegraph.md`） |
+| 顶层模块 | 14 个目录 + debug.rs / lib.rs / main.rs |
+| 代码规模 | 118 个 `.rs` / 62,357 行（2026-12-28，`wc -l` 口径，见 `docs/codegraph.md`） |
 | 内置工具 | 38 个（另 `run_plugin` 条件注册、`wasm_*`、`mcp__*` 动态） |
 | 搜索引擎 | 5 种（Bing/DuckDuckGo/SearXNG/Serper/百度） |
 | 通信通道 | 5 种（TUI/微信/企微/Telegram/QQ）；QQ 官方 Bot 支持群聊 + C2C + 被动回复；Web 通道已随 v0.8.2 删除 |
 | MCP 传输 | 3 种（stdio/SSE/Direct） |
-| 测试 | `cargo test` 实测 760 个通过（758 lib 单测 + 2 kb_e2e 集成），另 3 个 jev 集成测试默认 `#[ignore]` |
+| 测试 | `cargo test` 实测 779 个通过（777 lib 单测 + 2 kb_e2e 集成），另 3 个 jev 集成测试默认 `#[ignore]` |
 | 危险命令黑名单 | 75 条（48 危险模式 + 27 链式绕过） |
 | 学习模式 | 3 种（explore/scaffold/locked） |
 | 代理模式 | 3 种（all/off/auto） |

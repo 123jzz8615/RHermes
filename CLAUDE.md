@@ -10,7 +10,7 @@ RHermes = Reasonix + Hermes，Rust 版自进化终端 AI 编程 Agent。核心�
 
 ```bash
 cargo build --release        # release 构建
-cargo test                   # 运行全部测试（760 个：758 单测 + 2 集成；3 个 jev 集成默认忽略）
+cargo test                   # 运行全部测试（779 个：777 单测 + 2 集成；3 个 jev 集成默认忽略）
 cargo test tool_name         # 运行单个测试（按名称过滤）
 cargo clippy                 # lint 检查
 cargo fmt                    # 格式化代码
@@ -39,7 +39,7 @@ rhermes secret set|list|remove <NAME>   # Secrets：只写不读的密钥（.env
 | `provider/` | Provider Pool + 熔断器 + 加权轮询 |
 | `tools/` | 38 个内置工具 + ToolDispatcher 并行调度 |
 | `tui/` | ratatui 终端 UI |
-| `channel/` | 多通道：TUI / 微信(wechat/) / 企微(wecom/) / Telegram(telegram/) |
+| `channel/` | 多通道：TUI / 微信(wechat/) / 企微(wecom/) / Telegram(telegram/) / QQ(qq/) |
 | `mcp/` | MCP 客户端（JSON-RPC stdio/SSE） |
 | `gateway/` | 守护进程模式 |
 | `scheduler/` | Cron 定时任务调度器 |

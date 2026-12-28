@@ -1523,7 +1523,7 @@ impl Config {
         // 文件头
         s.push_str("# RHermes 配置文件\n");
         s.push_str("#\n");
-        s.push_str("# 首次使用: rhermes config-init 生成此文件\n");
+        s.push_str("# 首次使用: rhermes config init 生成此文件\n");
         s.push_str("# API Key 等敏感信息请放在同目录的 .env 文件中\n");
         s.push_str("#\n\n");
 
@@ -2543,9 +2543,12 @@ mod tests {
     #[test]
     fn test_generate_annotated_template_contains_all_sections() {
         let template = Config::generate_annotated_template();
+        // 22 个顶层配置段的代表性头部（含子表头部）
         let sections = [
             "[api]",
+            "[providers.deepseek]",
             "[request]",
+            "[jev]",
             "[memory]",
             "[debug]",
             "[display]",
@@ -2564,6 +2567,10 @@ mod tests {
             "[gateway]",
             "[mcp]",
             "[search]",
+            "[liteparse]",
+            "[scheduler]",
+            "[wasm]",
+            "[pricing.models.deepseek-v4-flash]",
         ];
         for section in &sections {
             assert!(template.contains(section), "模板应包含 section: {section}");

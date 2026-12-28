@@ -12,12 +12,12 @@
 | 维度 | RHermes 现状（v0.8.6） | OMNIRoute 实测能力 |
 |------|-------------|-------------------|
 | 协议 | OpenAI 兼容（`DeepSeekTransport` 统一处理） | ✅ OpenAI 兼容 `/v1/chat/completions` |
-| 流式 | ✅ SSE；非空 `reasoning_content` **已分发**为 `ApiEvent::Thinking`（`transport.rs:248-256`） | ✅ 返回 `reasoning_content` + `cached_tokens` + 路由元数据 |
+| 流式 | ✅ SSE；非空 `reasoning_content` **已分发**为 `ApiEvent::Thinking`（`provider/transport.rs:256`） | ✅ 返回 `reasoning_content` + `cached_tokens` + 路由元数据 |
 | 模型 | 通过 `config.api.model` 固定；`transport.set_model()` 可热切换 | 130+ 模型，含 `auto/*` 自动路由族 |
 | Thinking 控制 | 🟡 **`ChatRequest.reasoning_effort` 已有**；`session.rs` 按消息特征自动推断（非按任务类型选模型） | ✅ 支持 `reasoning_effort` (low/medium/high/xhigh) |
 | 前缀缓存 | ✅ 三段式 Context 设计 | 网关层无缓存（两次相同 prompt 均未命中）→ **缓存红利完全在 RHermes 自己的前缀缓存上** |
 | 缓存可见性 | 🟡 `Usage` **已含** `cached_tokens` / `reasoning_tokens` / `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`，但**无消费方展示** | ✅ 返回 `usage.cached_tokens` 字段 |
-| 模型路由元数据 | 🟡 `ApiEvent::ProviderMeta` transport 已解析响应尾注（`transport.rs:207-213`）并在流结束前发送；TUI 有渲染分支，但 SessionRouter 路径 `session.rs:542` 丢弃、`EventSink` 无 `on_provider_meta` → **仅 TUI 直连通道可用** | ✅ 响应尾注 `x-omniroute-model/provider/latency-ms/cost` |
+| 模型路由元数据 | 🟡 `ApiEvent::ProviderMeta` transport 已解析响应尾注（`provider/transport.rs:211-220`）并在流结束前发送（`:349-357`）；TUI 有渲染分支（`tui/events.rs:182`），但 SessionRouter 路径 `session.rs:748` 丢弃、`EventSink` 无 `on_provider_meta` → **仅 TUI 直连通道可用** | ✅ 响应尾注 `x-omniroute-model/provider/latency-ms/cost` |
 
 ## 二、性能瓶颈定位（原始分析，仍然成立）
 
@@ -84,7 +84,7 @@ pub struct ChatRequest {
 ```rust
 reasoning_effort: infer_reasoning_effort(user_msg).map(|s| s.to_string()),
 ```
-`infer_reasoning_effort()`（`session.rs:873`）：按「复杂关键词/长度>500→high；简单工具词→low；≤2字符或寒暄→None；其余→medium」推断。
+`infer_reasoning_effort()`（`agent/session.rs:1483`）：按「复杂关键词/长度>500→high；简单工具词→low；≤2字符或寒暄→None；其余→medium」推断。
 其余 4 处构造 `ChatRequest` 仍传 `None`（`session.rs:395` 摘要、`task.rs:61/132/252` 子任务、测试），即**只有主对话路径启用了 effort**。
 
 **收益**：简单工具调用/buffer 操作时 effort=low 省 30-50% tokens。✅ 已生效。
@@ -136,21 +136,21 @@ if let Some(ref reasoning) = choice.delta.reasoning_content {
 }
 ```
 
-**当前状态（对照 v0.8.6）**——下游与上游大部分已接通：
-- ✅ 思考流：`transport.rs:248-256` 分发 `ApiEvent::Thinking`；`agent/session.rs:511` 累积进 `thinking_buf`；TUI 直连通道 `tui/mod.rs:962` 累积进 `thinking_buffer`（Done 时一次性展示）。
-- ✅ `ProviderMeta`：尾注解析（`transport.rs:207-213`）后，流结束前、`Done` 之前只要任一字段存在就发送（`transport.rs:330-339`）；TUI 直连通道 `tui/mod.rs:967` 更新状态栏。
-- ⚠️ SessionRouter 路径 `agent/session.rs:542` 仍直接丢弃 `ProviderMeta`，`EventSink` 也无 `on_provider_meta` —— 渠道侧看不到路由元数据。
+**当前状态（对照 v0.8.7 / 2026-12-28 代码）**——下游与上游大部分已接通：
+- ✅ 思考流：`provider/transport.rs:256` 分发 `ApiEvent::Thinking`；`agent/session.rs:717` 累积进 `thinking_buf`；TUI 直连通道 `tui/events.rs:177` 累积进 `thinking_buffer`（Done 时一次性展示）。
+- ✅ `ProviderMeta`：尾注解析（`provider/transport.rs:211-220`）后，流结束前、`Done` 之前只要任一字段存在就发送（`provider/transport.rs:349-357`）；TUI 直连通道 `tui/events.rs:182` 更新状态栏。
+- ⚠️ SessionRouter 路径 `agent/session.rs:748` 仍直接丢弃 `ProviderMeta`，`EventSink` 也无 `on_provider_meta` —— 渠道侧看不到路由元数据。
 
 **仍需修复（精确清单）**：
-- `agent/session.rs:542`：`Ok(Some(ApiEvent::ProviderMeta(_))) => {}` —— **直接丢弃**。且 `EventSink` trait 目前**没有** `on_provider_meta` 方法，要点亮状态栏需**新增 trait 方法 + 两个实现**（TuiSink / ChannelSink）。
-  TUI 直连通道的状态栏分支（`tui/mod.rs:967`）已就绪，只等事件到来。
+- `agent/session.rs:748`：`Ok(Some(ApiEvent::ProviderMeta(_))) => {}` —— **直接丢弃**（生产端已完整，见上）。且 `EventSink` trait 目前**没有** `on_provider_meta` 方法，要点亮渠道侧状态栏需**新增 trait 方法 + 两个实现**（TuiSink / ChannelSink）。
+  TUI 直连通道的状态栏分支（`tui/events.rs:182`）已就绪，只等 SessionRouter 转发。
 
 **收益**：思考流可独立呈现，不混入正文；路由元数据可在状态栏展示。
 
 ### 🟠 P2 — 中等改造（半天，长期红利）— 🟡 部分实现
 **「思考强度动态化」已做、「模型动态路由」未做：**
 
-- ✅ **已实现**：`infer_reasoning_effort(user_msg)`（`session.rs:873`）按消息关键词/长度推断 `low|medium|high`，注入主对话请求
+- ✅ **已实现**：`infer_reasoning_effort(user_msg)`（`agent/session.rs:1483`）按消息关键词/长度推断 `low|medium|high`，注入主对话请求
 - ❌ **未实现**：按任务特征**切换 model**。设计目标：
   - 纯工具调用 / 短回复 → `glm-cn/glm-5-turbo` 或 `auto/fast`
   - 代码生成 → `auto/coding:pro`（实测 1.4s 反而比 fast 快）
@@ -160,10 +160,10 @@ if let Some(ref reasoning) = choice.delta.reasoning_content {
 
 **收益**：综合延迟降 30-50%，成本降 20-40%（模型路由部分尚未兑现）。
 
-### 🔴 P3 — 高级（1-2 天，锦上添花）— ❌ 未实现
+### 🔴 P3 — 高级（1-2 天，锦上添花）— 🟡 前半已实现
 **解析 OMNIRoute 路由元数据，做自优化：**
 
-- ❌ 解析响应尾注 `x-omniroute-model/latency-ms/cost`（`ProviderMeta` 结构已定义，**无解析代码**）
+- ✅ 解析响应尾注 `x-omniroute-model/latency-ms/cost`（`ProviderMeta` 在 `provider/transport.rs:211-220` 解析、`:349-357` 发送，TUI 状态栏消费；SessionRouter 侧仍丢弃）
 - ❌ 持久化到 `~/.rhermes/metrics.jsonl`
 - ❌ 启动时统计各模型平均延迟/成本，自动推荐最优模型
 - ❌ 配合 P2 的动态路由形成闭环
@@ -189,7 +189,7 @@ if let Some(ref reasoning) = choice.delta.reasoning_content {
 
 **下一步最小动作（按性价比排序）**：
 1. **补 `transport.rs` 的 `reasoning_content` 分发**（3 行代码）→ 立刻点亮 `/thinking` 思考流展示
-2. **`session.rs:542` 不再丢弃 ProviderMeta + `EventSink` 补 `on_provider_meta`** → 打通渠道侧消费端（transport 发送与 `tui/mod.rs:962` 的 Thinking 空实现已修）
+2. **`agent/session.rs:748` 不再丢弃 ProviderMeta + `EventSink` 补 `on_provider_meta`** → 打通渠道侧消费端（transport 发送与 `tui/events.rs:177` 的 Thinking 消费已就绪）
 3. 解析 `x-omniroute-*` 尾注 → 产出 `ProviderMeta` → 状态栏显示路由/延迟
 4. 在 `Usage` 消费处（如 `tui/stats`）展示 `cached_tokens` → 让缓存命中率可见
 5. 扩展 `infer_reasoning_effort` → 同时决定 model（P2）
