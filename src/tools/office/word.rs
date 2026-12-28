@@ -6,6 +6,7 @@
 use async_trait::async_trait;
 use serde_json::Value;
 
+use crate::tools::builtin::{atomic_write_with_tmp, reject_directory_target};
 use crate::tools::office::{check_workspace, ensure_parent_dir};
 use crate::tools::{ParamDef, ParamType, Tool, ToolError};
 
@@ -199,11 +200,15 @@ impl Tool for WriteDocx {
         let content = crate::tools::get_string_arg(&args, "content")?;
 
         let abs = check_workspace(&path).map_err(ToolError::ExecutionFailed)?;
+        reject_directory_target(&path, &abs).map_err(ToolError::ExecutionFailed)?;
 
         // 边界校验之后再建目录，避免新建目录放宽工作目录限制
         ensure_parent_dir(&abs).await?;
 
-        let result = tokio::task::spawn_blocking(move || -> Result<(usize, usize), String> {
+        // 先在内存里生成完整 docx，再经 tmp + rename 原子替换：目标是受保护文件的硬链接
+        // 或符号链接（含悬空链接）时，rename 只替换目录项，不会改动链接指向的文件
+        type DocxBytes = (Vec<u8>, usize, usize);
+        let result = tokio::task::spawn_blocking(move || -> Result<DocxBytes, String> {
             use docx_rs::{Docx, Paragraph, TableOfContents};
 
             let mut docx = Docx::new();
@@ -259,20 +264,22 @@ impl Tool for WriteDocx {
                 i += 1;
             }
 
-            let file = std::fs::File::create(&abs).map_err(|e| format!("创建文件失败: {e}"))?;
+            let mut buf = std::io::Cursor::new(Vec::new());
             docx.build()
-                .pack(file)
+                .pack(&mut buf)
                 .map_err(|e| format!("生成 docx 失败: {e}"))?;
 
-            Ok((para_count, table_count))
+            Ok((buf.into_inner(), para_count, table_count))
         })
         .await
         .map_err(|e| ToolError::ExecutionFailed(format!("docx 写入线程崩溃: {e}")))?
         .map_err(ToolError::ExecutionFailed)?;
 
+        atomic_write_with_tmp(&abs, ".write_docx.tmp", &result.0).await?;
+
         Ok(format!(
             "✅ 已生成 {path} ({} 段落, {} 表格)",
-            result.0, result.1
+            result.1, result.2
         ))
     }
 }
@@ -587,6 +594,180 @@ mod tests {
             "错误信息应说明越界，实际: {err}"
         );
         assert!(!outside_dir.exists(), "越界路径不应被创建目录");
+    }
+
+    /// tmp 路径上已有文件：不覆盖也不跟随，直接报错，目标文件与已有 tmp 都保持原样
+    #[test]
+    fn test_write_docx_refuses_existing_tmp_file() {
+        let dir = super::super::test_workspace_dir().expect("创建临时目录失败");
+        let target = dir.path().join("note.docx");
+        std::fs::write(&target, "OLD").unwrap();
+        let tmp = dir.path().join("note.docx.write_docx.tmp");
+        std::fs::write(&tmp, "KEEP").unwrap();
+        let path_str = target.to_string_lossy().to_string();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let err = rt
+            .block_on(WriteDocx.execute(serde_json::json!({
+                "path": &path_str,
+                "content": "# 标题"
+            })))
+            .expect_err("tmp 路径已被占用时必须报错");
+        assert!(
+            matches!(err, ToolError::Io(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+            "应为 AlreadyExists，实际: {err:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "OLD",
+            "目标文件不应被改动"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&tmp).unwrap(),
+            "KEEP",
+            "tmp 路径上已有的文件不应被覆盖"
+        );
+    }
+
+    /// tmp 路径上是指向工作目录外的符号链接：写入不跟随链接，外部文件内容不变
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn test_write_docx_tmp_symlink_not_followed() {
+        let dir = super::super::test_workspace_dir().expect("创建临时目录失败");
+        let outside = tempfile::tempdir().expect("创建临时目录失败");
+        let secret = outside.path().join("secret.txt");
+        std::fs::write(&secret, "KEEP_OUTSIDE").unwrap();
+        let tmp = dir.path().join("note.docx.write_docx.tmp");
+
+        // 无权限创建符号链接时（如 Windows 未开启开发者模式）跳过本用例
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&secret, &tmp).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&secret, &tmp).is_ok();
+        if !linked {
+            eprintln!("跳过：当前环境无法创建符号链接");
+            return;
+        }
+
+        let path_str = dir.path().join("note.docx").to_string_lossy().to_string();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let err = rt
+            .block_on(WriteDocx.execute(serde_json::json!({
+                "path": &path_str,
+                "content": "# 标题"
+            })))
+            .expect_err("tmp 路径被符号链接占用时必须报错");
+        assert!(
+            matches!(err, ToolError::Io(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+            "应为 AlreadyExists，实际: {err:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&secret).unwrap(),
+            "KEEP_OUTSIDE",
+            "不应经 tmp 符号链接改动工作目录外的文件"
+        );
+    }
+
+    /// 目标是指向受保护文件的硬链接：tmp + rename 只替换目录项，`.env` 内容不变
+    #[test]
+    fn test_write_docx_hardlink_target_does_not_overwrite_protected_file() {
+        let dir = super::super::test_workspace_dir().expect("创建临时目录失败");
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "KEEP=1").unwrap();
+        let alias = dir.path().join("alias.docx");
+        if std::fs::hard_link(&env, &alias).is_err() {
+            eprintln!("跳过：当前环境无法创建硬链接");
+            return;
+        }
+        let path_str = alias.to_string_lossy().to_string();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        rt.block_on(WriteDocx.execute(serde_json::json!({
+            "path": &path_str,
+            "content": "# pwned"
+        })))
+        .expect("写入失败");
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "KEEP=1",
+            "受保护文件不应被经硬链接目标的写入改动"
+        );
+        assert!(
+            std::fs::read(&alias).unwrap().starts_with(b"PK"),
+            "目标应被替换为新生成的 docx"
+        );
+    }
+
+    /// 目标位置是悬空符号链接（指向工作目录外尚不存在的文件，或指向尚不存在的 `.env`）：
+    /// tmp + rename 替换链接本身，不会经链接在外部 / 受保护位置建出文件
+    #[cfg(unix)]
+    #[test]
+    fn test_write_docx_dangling_symlink_target_not_followed() {
+        let dir = super::super::test_workspace_dir().expect("创建临时目录失败");
+        let outside = tempfile::tempdir().expect("创建临时目录失败");
+        let outside_target = outside.path().join("outside.docx");
+        let out_link = dir.path().join("out.docx");
+        let env_link = dir.path().join("alias.docx");
+        if std::os::unix::fs::symlink(&outside_target, &out_link).is_err()
+            || std::os::unix::fs::symlink(".env", &env_link).is_err()
+        {
+            eprintln!("跳过：当前环境无法创建符号链接");
+            return;
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        rt.block_on(WriteDocx.execute(serde_json::json!({
+            "path": out_link.to_string_lossy(),
+            "content": "# 标题"
+        })))
+        .expect("写入失败");
+        assert!(
+            !outside_target.exists(),
+            "不应经悬空链接在工作目录外建出文件"
+        );
+        assert!(
+            std::fs::symlink_metadata(&out_link)
+                .unwrap()
+                .file_type()
+                .is_file(),
+            "悬空链接应被替换成普通文件"
+        );
+
+        rt.block_on(WriteDocx.execute(serde_json::json!({
+            "path": env_link.to_string_lossy(),
+            "content": "# 标题"
+        })))
+        .expect("写入失败");
+        assert!(
+            !dir.path().join(".env").exists(),
+            "不应经悬空链接建出受保护文件 .env"
+        );
+    }
+
+    /// 目标是已存在的目录：在写 tmp 之前拒绝（目录原样保留、不残留 tmp）
+    #[test]
+    fn test_write_docx_rejects_directory_target() {
+        let dir = super::super::test_workspace_dir().expect("创建临时目录失败");
+        let target = dir.path().join("folder.docx");
+        std::fs::create_dir(&target).unwrap();
+        let path_str = target.to_string_lossy().to_string();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let err = rt
+            .block_on(WriteDocx.execute(serde_json::json!({
+                "path": &path_str,
+                "content": "# 标题"
+            })))
+            .expect_err("目标是目录时必须拒绝");
+        assert!(
+            err.to_string().contains("目录"),
+            "错误信息应说明目标是目录，实际: {err}"
+        );
+        assert!(target.is_dir(), "已存在的目录不应被改动");
+        assert!(
+            !dir.path().join("folder.docx.write_docx.tmp").exists(),
+            "被拒绝时不应留下 tmp 文件"
+        );
     }
 
     /// 4.3-G：GFM 表格转为真实 Word 表格

@@ -456,9 +456,8 @@ fn is_protected_path_or_stream(path: &str) -> bool {
 ///   与指向受保护目标的链接都会被拒绝；
 /// - 目标尚不存在时 canonicalize 失败：从最深一级已存在的祖先 canonicalize 出发，
 ///   把尚未存在的后缀拼回去再判——父目录层是目录链接 / junction 时 rename 同样落进真实目录；
-/// - 别名链接按真实目标一并拒绝，与 Office 同一口径：末级是文件符号链接时，`write_docx` /
-///   `write_excel` 直接建文件会跟随链接截断真实文件，`write_file` / `write_pptx` 走 tmp + rename
-///   只会替换链接本身。
+/// - 别名链接按真实目标一并拒绝，与读侧同一口径：各写入工具统一走 tmp + rename，末级链接只会
+///   被替换而不会跟随，但工作目录内 `alias -> .env` 这类指向受保护文件的别名写入目标同样不允许。
 ///
 /// 通过返回 `Ok(())`，否则返回给模型看的错误说明。`write_file` 与 Office 工具共用。
 pub(crate) fn check_protected_write_target(path: &str, abs: &str) -> Result<(), String> {
@@ -567,6 +566,50 @@ fn protected_via_ancestors(abs: &str) -> bool {
         }
     }
     false
+}
+
+/// 写入目标本身是已存在的目录时拒绝：写到目录必然失败，而 tmp 路径 `<目标><suffix>`
+/// 会先建在目录的父目录（把工作目录根目录当写入目标时即越出允许根；Unix 上工作目录根
+/// 路径是符号链接时 rename 会把该链接替换成文件），必须在写 tmp 之前拦下
+pub(crate) fn reject_directory_target(path: &str, abs: &str) -> Result<(), String> {
+    if Path::new(abs).is_dir() {
+        return Err(format!("⛔ 路径 '{path}' 是已存在的目录，不能作为写入目标"));
+    }
+    Ok(())
+}
+
+/// 原子写入：以 `create_new` 写 `<path><tmp_suffix>`，写完再 rename 替换目标
+///
+/// - `create_new`：tmp 路径上已有文件（含指向别处的链接）时直接报错，
+///   既不覆盖它、也不跟随链接去写受保护文件或工作目录外的文件
+/// - 写完先关闭句柄再 rename（Windows 上被占用的文件既不能被替换，也删不干净）；
+///   写入或 rename 失败会清理 tmp
+/// - rename 替换的是目录项本身：目标是指向受保护文件的硬链接或符号链接（含悬空链接）时，
+///   不会改动链接指向的文件
+pub(crate) async fn atomic_write_with_tmp(
+    path: &str,
+    tmp_suffix: &str,
+    bytes: &[u8],
+) -> Result<(), ToolError> {
+    let tmp_path = format!("{path}{tmp_suffix}");
+    let mut tmp = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .await
+        .map_err(ToolError::Io)?;
+    let write_res = tmp.write_all(bytes).await;
+    drop(tmp.into_std().await);
+    // tmp 没写完整就不留着：半截文件没有用途，还会挡住下一次写入
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(ToolError::Io(e));
+    }
+    tokio::fs::rename(&tmp_path, path).await.map_err(|e| {
+        // rename 失败时尽力清理 tmp 文件
+        let _ = std::fs::remove_file(&tmp_path);
+        ToolError::Io(e)
+    })
 }
 
 /// 路径经链接（符号链接 / Windows junction / NTFS 数据流写法）解析后的**真实目标**是否不可读：
@@ -1325,6 +1368,7 @@ impl Tool for WriteFile {
             tracing::warn!("⛔ 写保护: 拒绝写入受保护文件 {raw_path}");
             ToolError::ExecutionFailed(msg)
         })?;
+        reject_directory_target(&raw_path, &path).map_err(ToolError::ExecutionFailed)?;
 
         let content = get_string_arg(&args, "content")?;
 
@@ -1336,28 +1380,7 @@ impl Tool for WriteFile {
         }
 
         // 原子写入：先写 tmp 文件再 rename，避免崩溃时产生损坏文件
-        let tmp_path = format!("{path}.write_file.tmp");
-        // create_new：tmp 路径上已有文件（含指向别处的链接）时直接报错，
-        // 不会覆盖它、也不会跟随链接去写受保护或工作目录外的文件（与 write_pptx 一致）
-        let mut tmp = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)
-            .await
-            .map_err(ToolError::Io)?;
-        let write_res = tmp.write_all(content.as_bytes()).await;
-        // 替换 / 清理之前确保句柄已关闭（Windows 上被占用的文件既不能被替换，也删不干净）
-        drop(tmp.into_std().await);
-        // tmp 没写完整就不留着：半截文件没有用途，还会挡住下一次写入
-        if let Err(e) = write_res {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(ToolError::Io(e));
-        }
-        tokio::fs::rename(&tmp_path, &path).await.map_err(|e| {
-            // rename 失败时尽力清理 tmp 文件
-            let _ = std::fs::remove_file(&tmp_path);
-            ToolError::Io(e)
-        })?;
+        atomic_write_with_tmp(&path, ".write_file.tmp", content.as_bytes()).await?;
 
         Ok(format!("已写入 {} ({} 字节)", path, content.len()))
     }
@@ -4335,6 +4358,72 @@ mod tests {
             std::fs::read_to_string(&env).unwrap(),
             "KEEP=1",
             "受保护文件内容不应被改动"
+        );
+    }
+
+    /// 写入目标本身是已存在的目录：在写 tmp 之前拒绝（否则 tmp 会落在目录的父目录）
+    #[tokio::test]
+    async fn test_write_file_rejects_directory_target() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let sub = dir.path().join("subdir");
+        std::fs::create_dir_all(&sub).unwrap();
+
+        let err = with_test_workspace(
+            dir.path(),
+            WriteFile.execute(serde_json::json!({ "path": sub, "content": "pwned" })),
+        )
+        .await
+        .expect_err("目标是已存在的目录时必须拒绝");
+        assert!(
+            err.to_string().contains("目录"),
+            "错误信息应说明目标是目录，实际: {err}"
+        );
+        assert!(sub.is_dir(), "目录不应被改动");
+        assert!(
+            !dir.path().join("subdir.write_file.tmp").exists(),
+            "不应留下 tmp 文件"
+        );
+    }
+
+    /// 工作目录根路径是符号链接、写入目标就是根目录本身：必须在写 tmp 之前拒绝，
+    /// 不能把根符号链接替换成文件、也不能在允许根之外留下 tmp
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_write_file_rejects_symlinked_workspace_root_target() {
+        let base = tempfile::tempdir().expect("创建临时目录失败");
+        let real = base.path().join("realws");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = base.path().join("ws");
+        if std::os::unix::fs::symlink(&real, &link).is_err() {
+            eprintln!("跳过：当前环境无法创建符号链接");
+            return;
+        }
+
+        let err = with_test_workspace(
+            &link,
+            WriteFile.execute(serde_json::json!({ "path": ".", "content": "pwned" })),
+        )
+        .await
+        .expect_err("工作目录根目录不能作为写入目标");
+        assert!(
+            err.to_string().contains("目录"),
+            "错误信息应说明目标是目录，实际: {err}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "工作目录符号链接不应被替换成文件"
+        );
+        assert_eq!(
+            std::fs::read_dir(&real).unwrap().count(),
+            0,
+            "真实工作目录内不应留下任何文件"
+        );
+        assert!(
+            !base.path().join("ws.write_file.tmp").exists(),
+            "不应在允许根之外留下 tmp 文件"
         );
     }
 
