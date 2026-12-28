@@ -1135,31 +1135,16 @@ pub struct StoreMemory {
 // 错误类型
 // ---------------------------------------------------------------------------
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum MemoryError {
+    #[error("打开数据库失败: {0}")]
     Open(rusqlite::Error),
+    #[error("数据库执行失败: {0}")]
     Execute(rusqlite::Error),
+    #[error("SQL 准备失败: {0}")]
     Prepare(rusqlite::Error),
-    Query(rusqlite::Error),
-}
-
-impl std::fmt::Display for MemoryError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Open(e) => write!(f, "打开数据库失败: {e}"),
-            Self::Execute(e) => write!(f, "数据库执行失败: {e}"),
-            Self::Prepare(e) => write!(f, "SQL 准备失败: {e}"),
-            Self::Query(e) => write!(f, "查询失败: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for MemoryError {}
-
-impl From<rusqlite::Error> for MemoryError {
-    fn from(e: rusqlite::Error) -> Self {
-        Self::Query(e)
-    }
+    #[error("查询失败: {0}")]
+    Query(#[from] rusqlite::Error),
 }
 
 // ---------------------------------------------------------------------------

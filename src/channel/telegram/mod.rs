@@ -16,9 +16,10 @@ use async_trait::async_trait;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc;
 
-use crate::channel::{Channel, InboundMessage};
+use crate::channel::{Channel, ChannelError, InboundMessage};
 use crate::core::Config;
-use api::{TelegramApi, TgError};
+pub use api::TgError;
+use api::TelegramApi;
 
 pub struct TelegramChannel {
     api: TelegramApi,
@@ -375,8 +376,10 @@ impl Channel for TelegramChannel {
         })
     }
 
-    async fn send_message(&self, chat_id: &str, text: &str) -> Result<(), String> {
-        self.send_with_parse_mode(chat_id, text, None).await
+    async fn send_message(&self, chat_id: &str, text: &str) -> Result<(), ChannelError> {
+        self.send_with_parse_mode(chat_id, text, None)
+            .await
+            .map_err(ChannelError::Send)
     }
 
     /// 发送 MarkdownV2 格式化的消息
@@ -384,10 +387,13 @@ impl Channel for TelegramChannel {
     /// 先尝试 MarkdownV2 格式；如果 Telegram 返回解析错误，
     /// 自动回退到纯文本发送（确保消息不丢失）。
     /// 对超长消息（>4000 字符）直接用纯文本，避免分块切断 MarkdownV2 转义序列。
-    async fn send_formatted(&self, chat_id: &str, text: &str) -> Result<(), String> {
+    async fn send_formatted(&self, chat_id: &str, text: &str) -> Result<(), ChannelError> {
         // 超长消息直接用纯文本（避免分块时 MarkdownV2 被截断）
         if text.len() > 4000 {
-            return self.send_with_parse_mode(chat_id, text, None).await;
+            return self
+                .send_with_parse_mode(chat_id, text, None)
+                .await
+                .map_err(ChannelError::Send);
         }
 
         let safe_md = Self::to_markdown_v2(text);
@@ -403,9 +409,9 @@ impl Channel for TelegramChannel {
             return self
                 .send_with_parse_mode(chat_id, text, None)
                 .await
-                .map_err(|e2| format!("{e2}"));
+                .map_err(ChannelError::Send);
         }
-        result
+        result.map_err(ChannelError::Send)
     }
 
     fn name(&self) -> &'static str {
@@ -422,10 +428,10 @@ impl Channel for TelegramChannel {
     }
 
     /// 发送 Telegram typing 状态
-    async fn send_typing(&self, chat_id: &str) -> Result<(), String> {
+    async fn send_typing(&self, chat_id: &str) -> Result<(), ChannelError> {
         self.api
             .send_chat_action(chat_id, "typing")
             .await
-            .map_err(|e| format!("{e}"))
+            .map_err(ChannelError::from)
     }
 }

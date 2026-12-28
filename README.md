@@ -201,9 +201,9 @@ TYPESAFE_API_KEY=your-key        # 启用判断层才需要
 | 指标 | 值 |
 |------|:---|
 | 版本 | **v0.8.7**（2026-12-12 发布；v0.8.4–v0.8.7 tag 均已推送远端） |
-| 代码规模 | 98 个 `.rs` 文件（60,260 行，`src/` 目录 wc -l 口径） |
+| 代码规模 | 118 个 `.rs` 文件（61,225 行，`src/` 目录 wc -l 口径；2026-12-28 合并工程重构专项后统计） |
 | 内置工具 | 38 个（+ 条件注册 `run_plugin`、`wasm_*`、`mcp__*`） |
-| 测试 | 实测 745 个通过（743 lib 单测 + 2 kb_e2e 集成；另有 3 个 jev 集成测试默认 `#[ignore]`，需真实凭证） |
+| 测试 | 实测 760 个通过（758 lib 单测 + 2 kb_e2e 集成；另有 3 个 jev 集成测试默认 `#[ignore]`，需真实凭证） |
 | 顶层模块 | 14 个目录 + `debug.rs` / `init.rs` / `lib.rs` / `main.rs` |
 | 支持渠道 | TUI / 微信 / 企业微信 / Telegram / QQ（QQ 仅 gateway 模式） |
 | 可执行程序 | rhermes |
@@ -212,7 +212,8 @@ TYPESAFE_API_KEY=your-key        # 启用判断层才需要
 
 ### 近期亮点（v0.7.9 → v0.8.7）
 
-- **未发布（2026-12-27）**
+- **未发布（2026-12-27/28）**
+  - **工程重构专项（2026-12-27）**——纯机械、零行为变化的代码质量五连：`tools/builtin.rs` 5461 行拆为 11 个域模块 + 35 行 re-export shim，`tui/mod.rs` 5150 行拆为 6 个域模块 + 主文件（方法体逐行保真校验，对外 API 不变）；毒锁恢复（新增 `core/lock.rs`，非测试 `.lock().unwrap()` 清零，Gateway/渠道长驻进程不再因持锁 panic 连锁崩溃）；错误类型化（12 个手写错误枚举迁 thiserror，文案逐字节一致；新增 `channel/error.rs` `ChannelError`）；依赖收敛（删除零调用的 argon2，移除 walkdir 直接依赖）
   - **工具审批分级（Approval Gate）**：`src/tools/approval.rs`——风险 4 档（只读 / 写入 / 执行 / 联网，未知工具按执行档）+ 按来源策略（`legacy` 默认 / `ask` / `auto` / `deny`，`[approval.origins]` 可分渠道覆盖）；闸门在 `ToolDispatcher::execute_tool_call`，TUI 弹窗（y 允许一次 / a 全允许 / n 拒绝，超时按拒绝），渠道默认拒绝；硬性拦截（危险命令模式 / shell 元字符 / 受保护文件）不可被审批绕过。方案见 [docs/approval-gate-plan.md](docs/approval-gate-plan.md)
   - **生命周期 Hooks**：`src/tools/hooks.rs` + `[hooks]`——`pre_tool_use`（退出码非 0 → 拒绝本次调用）/ `post_tool_use`（只观测），环境变量 `RHERMES_TOOL` / `RHERMES_TOOL_ARGS` / `RHERMES_ORIGIN`（post 另有 `RHERMES_TOOL_OK` / `RHERMES_TOOL_OUTPUT`）
   - **Secrets 只写不读**：`rhermes secret set|list|remove`，存 `.env`（在受保护文件名单），`run_command` 子进程注入为环境变量、值不进上下文

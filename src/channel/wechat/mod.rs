@@ -25,7 +25,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc};
 
-use crate::channel::{Channel, InboundMessage};
+use crate::channel::{Channel, ChannelError, InboundMessage};
 use crate::core::Config;
 
 // ---------------------------------------------------------------------------
@@ -854,10 +854,10 @@ impl Channel for WeChatChannel {
         })
     }
 
-    async fn send_message(&self, chat_id: &str, text: &str) -> Result<(), String> {
+    async fn send_message(&self, chat_id: &str, text: &str) -> Result<(), ChannelError> {
         let bot_token = self
             .load_token()
-            .ok_or_else(|| "WeChat: 未登录，无法发送消息".to_string())?;
+            .ok_or_else(|| ChannelError::Send("WeChat: 未登录，无法发送消息".to_string()))?;
 
         // 获取缓存的 context_token
         let ctx_token = self
@@ -878,7 +878,7 @@ impl Channel for WeChatChannel {
         for (i, chunk) in split_message(text, 4000).iter().enumerate() {
             self.send_message_api(chat_id, chunk, &ctx_token, &bot_token)
                 .await
-                .map_err(|e| format!("WeChat 发送第{}片失败: {}", i + 1, e))?;
+                .map_err(|e| ChannelError::Send(format!("WeChat 发送第{}片失败: {}", i + 1, e)))?;
         }
 
         tracing::info!("WeChat: 回复成功 ({} 字符)", text.len());
@@ -905,7 +905,7 @@ impl Channel for WeChatChannel {
     }
 
     /// 发送“正在输入...”状态到微信
-    async fn send_typing(&self, chat_id: &str) -> Result<(), String> {
+    async fn send_typing(&self, chat_id: &str) -> Result<(), ChannelError> {
         let bot_token = match self.load_token() {
             Some(t) => t,
             None => return Ok(()),

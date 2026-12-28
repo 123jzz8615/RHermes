@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use serde_json::Value;
 
+use crate::core::lock::{read_recover, write_recover};
+
 // ---------------------------------------------------------------------------
 // 参数类型
 // ---------------------------------------------------------------------------
@@ -142,32 +144,17 @@ pub trait Tool: Send + Sync {
 // 工具错误
 // ---------------------------------------------------------------------------
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ToolError {
+    #[error("缺少必需参数: {0}")]
     MissingParam(String),
+    #[error("参数无效: {0}")]
     InvalidParam(String),
+    #[error("执行失败: {0}")]
     ExecutionFailed(String),
-    Io(std::io::Error),
+    #[error("IO 错误: {0}")]
+    Io(#[from] std::io::Error),
 }
-
-impl std::fmt::Display for ToolError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::MissingParam(p) => write!(f, "缺少必需参数: {p}"),
-            Self::InvalidParam(p) => write!(f, "参数无效: {p}"),
-            Self::ExecutionFailed(e) => write!(f, "执行失败: {e}"),
-            Self::Io(e) => write!(f, "IO 错误: {e}"),
-        }
-    }
-}
-
-impl From<std::io::Error> for ToolError {
-    fn from(e: std::io::Error) -> Self {
-        Self::Io(e)
-    }
-}
-
-impl std::error::Error for ToolError {}
 
 // ---------------------------------------------------------------------------
 // 工具注册表
@@ -217,7 +204,7 @@ impl ToolRegistry {
     /// 批量注册工具
     pub fn register_all(self, tools: Vec<Arc<dyn Tool>>) -> Self {
         {
-            let mut map = self.tools.write().unwrap();
+            let mut map = write_recover(&self.tools);
             for tool in tools {
                 map.insert(tool.name(), tool);
             }
@@ -227,24 +214,24 @@ impl ToolRegistry {
 
     /// 插入或替换工具（热更新入口；所有克隆共享同一份工具表）
     pub fn upsert(&self, tool: Arc<dyn Tool>) {
-        self.tools.write().unwrap().insert(tool.name(), tool);
+        write_recover(&self.tools).insert(tool.name(), tool);
     }
 
     /// 移除自身工具表中的一个工具（不影响回退表）
     ///
     /// 返回是否确实移除了；回退表中的同名工具会重新可见。
     pub fn remove(&self, name: &str) -> bool {
-        self.tools.write().unwrap().remove(name).is_some()
+        write_recover(&self.tools).remove(name).is_some()
     }
 
     /// 自身工具表是否包含该名称（不含回退表）
     pub fn contains_local(&self, name: &str) -> bool {
-        self.tools.read().unwrap().contains_key(name)
+        read_recover(&self.tools).contains_key(name)
     }
 
     /// 根据名称获取工具（自身优先，未命中查回退表）
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        if let Some(tool) = self.tools.read().unwrap().get(name) {
+        if let Some(tool) = read_recover(&self.tools).get(name) {
             return Some(Arc::clone(tool));
         }
         self.fallback.as_ref().and_then(|f| f.get(name))
@@ -277,7 +264,7 @@ impl ToolRegistry {
     /// 获取所有工具的（名称, 工具）对（自身优先，回退表去重）
     pub fn all_entries(&self) -> Vec<(String, Arc<dyn Tool>)> {
         let own: Vec<(String, Arc<dyn Tool>)> = {
-            let map = self.tools.read().unwrap();
+            let map = read_recover(&self.tools);
             map.iter()
                 .map(|(k, v)| (k.clone(), Arc::clone(v)))
                 .collect()

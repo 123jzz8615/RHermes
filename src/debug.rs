@@ -267,22 +267,13 @@ fn format_instant(ts: Instant, since: Instant) -> String {
 // 错误类型
 // ---------------------------------------------------------------------------
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum DebugError {
+    #[error("IO 错误: {0}")]
     Io(String),
+    #[error("序列化错误: {0}")]
     Serialize(String),
 }
-
-impl std::fmt::Display for DebugError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "IO 错误: {e}"),
-            Self::Serialize(e) => write!(f, "序列化错误: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for DebugError {}
 
 // ---------------------------------------------------------------------------
 // 测试

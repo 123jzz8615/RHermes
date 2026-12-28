@@ -13,6 +13,7 @@ use tokio::sync::{Mutex, watch};
 use super::config::McpServerConfig;
 use super::sse_transport::McpTransportWrapper;
 use super::transport::McpError;
+use crate::core::lock::{read_recover, write_recover};
 
 /// MCP 日志级别（与 MCP 协议对齐）
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -174,7 +175,7 @@ impl McpAdapter {
                                 Ok(result) => {
                                     let new_tools = McpAdapter::parse_tools_list(&result);
                                     let n = new_tools.len();
-                                    *tools_for_refresh.write().unwrap() = new_tools.clone();
+                                    *write_recover(&tools_for_refresh) = new_tools.clone();
                                     // 广播给 ToolRegistry 同步任务（无需重启即生效）
                                     let _ = tools_watch_for_refresh.send_replace(new_tools);
                                     tracing::info!(
@@ -333,7 +334,7 @@ impl McpAdapter {
 
     /// 获取工具列表快照（支持热更新后读取）
     pub fn tools(&self) -> Vec<McpToolInfo> {
-        self.tools.read().unwrap().clone()
+        read_recover(&self.tools).clone()
     }
 
     /// 订阅工具列表变更（`tools/list_changed` 刷新成功后收到新快照）

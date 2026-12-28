@@ -11,11 +11,13 @@ use crate::agent::repair::RepairedToolCall;
 use crate::tools::{ParamDef, ToolRegistry};
 
 /// 校验错误类型
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum ValidationError {
     /// 工具名不存在
+    #[error("未知工具: {0}")]
     UnknownTool(String),
     /// 缺少必填参数
+    #[error("缺少必填参数: {tool}.{param}")]
     MissingRequiredParam { tool: String, param: String },
 }
 

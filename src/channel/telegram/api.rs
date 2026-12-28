@@ -7,27 +7,14 @@ use serde::Deserialize;
 
 // ---- 错误类型 ----
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum TgError {
-    Http(reqwest::Error),
+    #[error("HTTP 错误: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("Telegram API 错误: {0}")]
     Api(String),
+    #[error("解析错误: {0}")]
     Parse(String),
-}
-
-impl std::fmt::Display for TgError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            TgError::Http(e) => write!(f, "HTTP 错误: {e}"),
-            TgError::Api(s) => write!(f, "Telegram API 错误: {s}"),
-            TgError::Parse(s) => write!(f, "解析错误: {s}"),
-        }
-    }
-}
-
-impl From<reqwest::Error> for TgError {
-    fn from(e: reqwest::Error) -> Self {
-        TgError::Http(e)
-    }
 }
 
 // ---- 数据类型 ----

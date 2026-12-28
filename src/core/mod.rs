@@ -56,6 +56,7 @@ mod config;
 mod context;
 mod context_fold;
 pub mod http_client;
+pub mod lock;
 mod path;
 mod prefix_cache;
 pub mod secrets;

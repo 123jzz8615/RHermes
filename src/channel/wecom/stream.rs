@@ -24,8 +24,9 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::channel::{Channel, InboundMessage};
+use crate::channel::{Channel, ChannelError, InboundMessage};
 use crate::core::Config;
+use crate::core::lock::lock_recover;
 
 // ---------------------------------------------------------------------------
 // 协议类型（与官方帧同构；零第三方依赖）
@@ -101,10 +102,10 @@ struct Shared {
 
 impl Shared {
     fn state(&self) -> LinkState {
-        self.state.lock().unwrap().clone()
+        lock_recover(&self.state).clone()
     }
     fn set_state(&self, s: LinkState) {
-        *self.state.lock().unwrap() = s;
+        *lock_recover(&self.state) = s;
     }
 }
 
@@ -327,7 +328,7 @@ async fn run_link(
                                         g("msgid"),
                                         preview
                                     );
-                                    let handlers = shared.text_handlers.lock().unwrap().clone();
+                                    let handlers = lock_recover(&shared.text_handlers).clone();
                                     for h in &handlers {
                                         h(&frame);
                                     }
@@ -440,11 +441,7 @@ impl WeComStreamApi for NativeStreamApi {
     }
 
     async fn on_text_message<F: Fn(&WsFrame) + Send + Sync + 'static>(&self, handler: F) {
-        self.shared
-            .text_handlers
-            .lock()
-            .unwrap()
-            .push(Arc::new(handler));
+        lock_recover(&self.shared.text_handlers).push(Arc::new(handler));
     }
 
     async fn reply_stream(
@@ -589,10 +586,7 @@ impl WeComStreamChannel {
         content: &str,
         finish: bool,
     ) -> Result<(), String> {
-        let frame = self
-            .latest_frames
-            .lock()
-            .unwrap()
+        let frame = lock_recover(&self.latest_frames)
             .get(chat_id)
             .cloned()
             .ok_or_else(|| format!("会话 {chat_id} 无待回复消息帧"))?;
@@ -666,17 +660,14 @@ impl Channel for WeComStreamChannel {
                     }
                     tracing::info!("wecom 消息入路由: chat_id={chat_id} sender={sender}");
                     msg_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    frames
-                        .lock()
-                        .unwrap()
-                        .insert(chat_id.clone(), frame.clone());
+                    lock_recover(&frames).insert(chat_id.clone(), frame.clone());
                     if tx
                         .send(InboundMessage::new("wecom", &chat_id, &content))
                         .is_err()
                     {
                         let msg = format!("inbound 通道已关闭，消息丢弃: chat_id={chat_id}");
                         tracing::error!("wecom {msg}");
-                        *last_error.lock().unwrap() = Some(msg);
+                        *lock_recover(&last_error) = Some(msg);
                     }
                 })
                 .await;
@@ -692,8 +683,11 @@ impl Channel for WeComStreamChannel {
         })
     }
 
-    async fn send_message(&self, chat_id: &str, text: &str) -> Result<(), String> {
-        self.api.send_text(chat_id, text).await
+    async fn send_message(&self, chat_id: &str, text: &str) -> Result<(), ChannelError> {
+        self.api
+            .send_text(chat_id, text)
+            .await
+            .map_err(ChannelError::Send)
     }
 
     fn name(&self) -> &'static str {

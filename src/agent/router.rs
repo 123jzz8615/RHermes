@@ -1814,7 +1814,11 @@ mod tests {
             tokio::spawn(async {})
         }
 
-        async fn send_message(&self, _chat_id: &str, text: &str) -> Result<(), String> {
+        async fn send_message(
+            &self,
+            _chat_id: &str,
+            text: &str,
+        ) -> Result<(), crate::channel::ChannelError> {
             self.0.lock().unwrap().push(text.to_string());
             Ok(())
         }

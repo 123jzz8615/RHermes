@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use crate::agent::EventSink;
 use crate::api::ToolCallData;
 use crate::channel::ChannelManager;
+use crate::core::lock::lock_recover;
 
 /// Telegram 事件接收器
 ///
@@ -73,7 +74,7 @@ impl TelegramSink {
     /// 清空思考缓冲区并发送
     async fn flush_thinking(&self) {
         let text = {
-            let mut buf = self.thinking_buf.lock().unwrap();
+            let mut buf = lock_recover(&self.thinking_buf);
             if buf.is_empty() {
                 return;
             }
@@ -87,7 +88,7 @@ impl TelegramSink {
     /// 清空回复缓冲区并发送（使用 MarkdownV2）
     async fn flush_reply(&self) {
         let text = {
-            let mut buf = self.reply_buf.lock().unwrap();
+            let mut buf = lock_recover(&self.reply_buf);
             if buf.is_empty() {
                 return;
             }
@@ -100,7 +101,7 @@ impl TelegramSink {
 #[async_trait]
 impl EventSink for TelegramSink {
     async fn on_chunk(&self, text: &str) {
-        let has_tool_calls = *self.has_tool_calls.lock().unwrap();
+        let has_tool_calls = *lock_recover(&self.has_tool_calls);
         if has_tool_calls {
             // 最终回复阶段
             if let Ok(mut buf) = self.reply_buf.lock() {
@@ -116,10 +117,10 @@ impl EventSink for TelegramSink {
 
     async fn on_tool_calls(&self, calls: &[ToolCallData]) {
         // 刷新思考缓冲区（第一次触发 tool calls 时发送）
-        if !*self.has_tool_calls.lock().unwrap() {
+        if !*lock_recover(&self.has_tool_calls) {
             self.flush_thinking().await;
         }
-        *self.has_tool_calls.lock().unwrap() = true;
+        *lock_recover(&self.has_tool_calls) = true;
 
         // 发送工具调用信息
         let details: String = calls
@@ -139,9 +140,9 @@ impl EventSink for TelegramSink {
 
     async fn on_done(&self) {
         // 如果从未触发 tool calls，思考缓冲即是最终回复
-        if !*self.has_tool_calls.lock().unwrap() {
+        if !*lock_recover(&self.has_tool_calls) {
             let text = {
-                let mut buf = self.thinking_buf.lock().unwrap();
+                let mut buf = lock_recover(&self.thinking_buf);
                 if buf.is_empty() {
                     return;
                 }
@@ -155,8 +156,8 @@ impl EventSink for TelegramSink {
 
     async fn on_error(&self, error: &str) {
         // 如果思考阶段出错，丢弃思考缓冲
-        if !*self.has_tool_calls.lock().unwrap() {
-            let _ = self.thinking_buf.lock().unwrap().clear();
+        if !*lock_recover(&self.has_tool_calls) {
+            let _ = lock_recover(&self.thinking_buf).clear();
         }
         let msg = format!("❌ {}", error);
         self.send_plain(&msg).await;

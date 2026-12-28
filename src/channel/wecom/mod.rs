@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
-use crate::channel::{Channel, InboundMessage};
+use crate::channel::{Channel, ChannelError, InboundMessage};
 use crate::core::Config;
 
 pub use stream::{NativeStreamApi, WeComStreamApi, WeComStreamChannel, WsFrame};
@@ -61,12 +61,12 @@ impl Channel for WeComChannel {
         }
     }
 
-    async fn send_message(&self, chat_id: &str, text: &str) -> Result<(), String> {
+    async fn send_message(&self, chat_id: &str, text: &str) -> Result<(), ChannelError> {
         match self {
             WeComChannel::Stream(s) => s.send_message(chat_id, text).await,
-            WeComChannel::Disabled => {
-                Err("wecom 通道未配置（缺少 bot_id / WECOM_BOT_SECRET）".into())
-            }
+            WeComChannel::Disabled => Err(ChannelError::Send(
+                "wecom 通道未配置（缺少 bot_id / WECOM_BOT_SECRET）".into(),
+            )),
         }
     }
 

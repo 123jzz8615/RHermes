@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use tokio::sync::{broadcast, mpsc};
 
-use crate::channel::{Channel, InboundMessage};
+use crate::channel::{Channel, ChannelError, InboundMessage};
 use crate::tui::App;
 
 /// TUI 通道
@@ -74,7 +74,7 @@ impl Channel for TuiChannel {
         })
     }
 
-    async fn send_message(&self, _chat_id: &str, text: &str) -> Result<(), String> {
+    async fn send_message(&self, _chat_id: &str, text: &str) -> Result<(), ChannelError> {
         // 出站文本 → 全局队列 → App 渲染循环上屏
         if text.is_empty() {
             return Ok(());

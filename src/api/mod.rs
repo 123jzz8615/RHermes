@@ -916,13 +916,16 @@ pub(crate) struct StreamToolCallFunction {
 // 错误类型
 // ---------------------------------------------------------------------------
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ApiError {
     /// HTTP 请求失败（网络/超时）
+    #[error("网络请求失败: {0}")]
     Request(reqwest::Error),
     /// HTTP 状态码错误（4xx/5xx），附带响应体摘要
+    #[error("{}", http_status_display(.0, .1))]
     HttpStatus(u16, String),
     /// 流式响应异常中断（上游提前断开，或只发 keepalive 不给数据）
+    #[error("{}", stream_aborted_display(.events, .detail))]
     StreamAborted {
         /// 已收到的有效 SSE 数据事件数（不含 keepalive / [DONE]）
         events: usize,
@@ -930,11 +933,32 @@ pub enum ApiError {
         detail: String,
     },
     /// 响应解析失败
+    #[error("响应解析失败: {0}")]
     Parse(reqwest::Error),
     /// 重试耗尽
+    #[error("重试次数耗尽")]
     RetryExhausted,
     /// API Key 含非法字符，无法构造认证请求头
+    #[error("API Key 含非法字符: {0}")]
     InvalidApiKey(String),
+}
+
+/// `HttpStatus` 的 Display 文案（空 body 时省略冒号段）
+fn http_status_display(status: &u16, body: &str) -> String {
+    if body.is_empty() {
+        format!("HTTP {status}")
+    } else {
+        format!("HTTP {status}: {body}")
+    }
+}
+
+/// `StreamAborted` 的 Display 文案（events=0 与中途断流措辞不同）
+fn stream_aborted_display(events: &usize, detail: &str) -> String {
+    if *events == 0 {
+        format!("流式请求中断：上游未返回任何数据（{detail}）。该模型可能暂时不可用，请稍后重试或切换模型")
+    } else {
+        format!("流式响应中断（已收到 {events} 段数据）：{detail}")
+    }
 }
 
 impl ApiError {
@@ -957,33 +981,6 @@ impl ApiError {
         }
     }
 }
-
-impl std::fmt::Display for ApiError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Request(e) => write!(f, "网络请求失败: {e}"),
-            Self::StreamAborted { events: 0, detail } => write!(
-                f,
-                "流式请求中断：上游未返回任何数据（{detail}）。该模型可能暂时不可用，请稍后重试或切换模型"
-            ),
-            Self::StreamAborted { events, detail } => {
-                write!(f, "流式响应中断（已收到 {events} 段数据）：{detail}")
-            }
-            Self::HttpStatus(s, body) => {
-                if body.is_empty() {
-                    write!(f, "HTTP {s}")
-                } else {
-                    write!(f, "HTTP {s}: {body}")
-                }
-            }
-            Self::Parse(e) => write!(f, "响应解析失败: {e}"),
-            Self::InvalidApiKey(msg) => write!(f, "API Key 含非法字符: {msg}"),
-            Self::RetryExhausted => write!(f, "重试次数耗尽"),
-        }
-    }
-}
-
-impl std::error::Error for ApiError {}
 
 // ---------------------------------------------------------------------------
 // 测试
