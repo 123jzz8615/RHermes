@@ -398,7 +398,10 @@ async fn handle_common_command(
                     }
                 }
                 SecretCommand::List => {
-                    let keys = crate::core::secrets::list_secret_keys(&env_path);
+                    let keys_path = crate::core::secrets::keys_file_path_in(
+                        config_path.parent().unwrap_or_else(|| std::path::Path::new(".")),
+                    );
+                    let keys = crate::core::secrets::list_registered_keys(&env_path, &keys_path);
                     if keys.is_empty() {
                         println!("（未配置任何密钥；用 `rhermes secret set NAME` 添加）");
                     } else {

@@ -194,7 +194,8 @@
 - **功能点**：
   - CLI：`rhermes secret set <NAME>`（隐藏输入，或 `--value`）/ `list`（只列名字）/ `remove <NAME>`
   - `.env` 在受保护文件名单（read_file / search_content 等读不到）；`list`/`set` 从不打印值
-  - `run_command` 启动子进程时把 `.env` 键值对注入为环境变量；值只进子进程环境
+  - `run_command` 启动子进程时只注入**名单内**的 `.env` 键（名单 `<exe_dir>/secrets.keys`，一行一个；`secret set` 登记、`secret remove` 移出；名单文件不存在 = 不注入任何键）；provider API key 等其它 `.env` 键不进子进程环境
+  - `secret list` 只列名单内（且确实存在于 `.env`）的键名，provider API key 不展示
   - 支持 `KEY=VALUE`、单/双引号包裹、`#` 注释；`upsert` 保留其它行原样（Unix 下尽量设 0600）
 
 ---
@@ -358,7 +359,7 @@
   - **熔断器**三态（Closed / HalfOpen / Open）：连续失败 **3** 次断开、冷却 **30s** 后半开；成功即复位
   - 重试：可重试错误指数退避 `500×2^(n-1)` ms，最多 **3** 次（`max_retries()` 硬编码，未关联 `config.request.max_retries`）；4xx 不重试
   - 所有 Provider 共用 `DeepSeekTransport`，统一按 OpenAI 兼容 `/chat/completions` 发请求
-  - ⚠️ OmniRoute 的 `x-omniroute-*` 注释元数据**已解析但从不发送**（`ApiEvent::ProviderMeta` 无生产者）
+  - OmniRoute 的 `x-omniroute-*` 注释元数据**已解析并发送**：`transport.rs` 在流结束前（`Done` 之前）任一尾注字段存在即 `tx.send(ApiEvent::ProviderMeta(...))`；TUI 直连通道消费（`tui/mod.rs` 更新状态栏）。已知缺口：SessionRouter 路径（`agent/session.rs`）直接丢弃、`EventSink` 无 `on_provider_meta`，渠道侧暂不可见
 
 ### 5.2 Transport trait — 协议抽象
 - **描述**：将 API 调用抽象为 Transport trait

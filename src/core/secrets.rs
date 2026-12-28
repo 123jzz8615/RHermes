@@ -2,9 +2,10 @@
 //!
 //! - **存储**：`<exe_dir>/.env`（与 provider API Key 同一个文件；已在 `PROTECTED_FILES`
 //!   名单里 —— read_file / write_file / search_content / 受保护文件检查都会拦它）
-//! - **只写不读**：`rhermes secret` CLI 只回显变量名，从不打印值；`list` 只列名字
-//! - **注入**：`run_command` 启动子进程时把 `.env` 里的键值对作为环境变量传进去
-//!   （值只出现在子进程环境里，不进入对话上下文）
+//! - **只写不读**：`rhermes secret` CLI 只回显变量名，从不打印值；`list` 只列名单内的名字
+//! - **注入**：`run_command` 启动子进程时只把「用户经 `rhermes secret set` 显式存下」
+//!   的键值对作为环境变量传进去（名单见 `secrets.keys`）；provider API key 等其它
+//!   `.env` 键不进子进程环境（值只出现在子进程环境里，不进对话上下文）
 //!
 //! 支持的 `.env` 行格式：`KEY=VALUE`，忽略空行与 `#` 注释；值可用单/双引号包裹。
 
@@ -129,6 +130,12 @@ pub fn upsert_secret(path: &Path, key: &str, value: &str) -> Result<bool, String
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
+    // 同步维护 secrets 名单：run_command 只注入名单内的键
+    let keys_path = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("secrets.keys");
+    register_key(&keys_path, key);
     Ok(!found)
 }
 
@@ -156,6 +163,12 @@ pub fn remove_secret(path: &Path, key: &str) -> Result<bool, String> {
             content.push('\n');
         }
         std::fs::write(path, content).map_err(|e| format!("写入 {} 失败: {e}", path.display()))?;
+        // 同步维护 secrets 名单：移除已删除的键
+        let keys_path = path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("secrets.keys");
+        unregister_key(&keys_path, key);
     }
     Ok(removed)
 }
@@ -163,6 +176,102 @@ pub fn remove_secret(path: &Path, key: &str) -> Result<bool, String> {
 /// 列出全部变量名（只回名字，不回值）
 pub fn list_secret_keys(path: &Path) -> Vec<String> {
     load_secret_env(path).into_iter().map(|(k, _)| k).collect()
+}
+
+// ---------------------------------------------------------------------------
+// Secrets 名单（registry）：只注入用户经 `rhermes secret set` 显式存下的键
+// ---------------------------------------------------------------------------
+
+/// 默认名单路径（`<exe_dir>/secrets.keys`，与 `.env` 同目录）
+pub fn keys_file_path() -> PathBuf {
+    crate::core::PathManager::detect().exe_dir().join("secrets.keys")
+}
+
+/// 由配置目录推导名单路径（`<config_dir>/secrets.keys`）
+pub fn keys_file_path_in(config_dir: &Path) -> PathBuf {
+    config_dir.join("secrets.keys")
+}
+
+/// 读取名单 → 变量名集合（文件不存在 / 读取失败 → 空）
+pub fn load_keys_registry(path: &Path) -> std::collections::HashSet<String> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => content
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(|l| l.to_string())
+            .collect(),
+        Err(_) => std::collections::HashSet::new(),
+    }
+}
+
+/// 名单写入：去重排序后整体重写，保持文件整洁
+fn rewrite_keys_registry(path: &Path, keys: &std::collections::BTreeSet<String>) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut content = keys
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !content.is_empty() {
+        content.push('\n');
+    }
+    std::fs::write(path, content).map_err(|e| format!("写入 {} 失败: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// 把键名加入名单（成功时调用）
+pub fn register_key(keys_path: &Path, key: &str) {
+    let mut set: std::collections::BTreeSet<String> =
+        load_keys_registry(keys_path).into_iter().collect();
+    if set.insert(key.to_string()) {
+        let _ = rewrite_keys_registry(keys_path, &set);
+    }
+}
+
+/// 把键名移出名单（成功时调用）
+pub fn unregister_key(keys_path: &Path, key: &str) {
+    let mut set: std::collections::BTreeSet<String> =
+        load_keys_registry(keys_path).into_iter().collect();
+    if set.remove(key) {
+        let _ = rewrite_keys_registry(keys_path, &set);
+    }
+}
+
+/// 加载 `.env` 并过滤为「键名在名单内」的条目（名单为空 → 注入空）
+///
+/// 用于 `run_command`：只把用户显式存下的 secret 注入子进程环境，
+/// provider API key 等其它 `.env` 键不外泄。
+pub fn load_injectable_secrets(
+    env_path: &Path,
+    keys_path: &Path,
+) -> Vec<(String, String)> {
+    let registry = load_keys_registry(keys_path);
+    if registry.is_empty() {
+        return Vec::new();
+    }
+    load_secret_env(env_path)
+        .into_iter()
+        .filter(|(k, _)| registry.contains(k))
+        .collect()
+}
+
+/// 列出「名单内且确实存在于 `.env`」的键名（只回名字，不回值）
+///
+/// 用于 `rhermes secret list`：只展示用户显式存下的 secret，provider API key
+/// 等其它 `.env` 键不展示。名单为空 → 返回空。
+pub fn list_registered_keys(env_path: &Path, keys_path: &Path) -> Vec<String> {
+    load_injectable_secrets(env_path, keys_path)
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -262,5 +371,88 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let keys = list_secret_keys(&dir.path().join("nope.env"));
         assert!(keys.is_empty());
+    }
+
+    // ── S1：secrets 名单（registry）—— 只注入用户显式存下的键 ──
+
+    #[test]
+    fn test_upsert_registers_key_in_keys_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_path = dir.path().join(".env");
+        let keys_path = dir.path().join("secrets.keys");
+        std::fs::write(&env_path, "DEEPSEEK_API_KEY=sk-1\n").unwrap();
+
+        // 显式 set 的键应登记进名单
+        assert!(upsert_secret(&env_path, "GITHUB_TOKEN", "ghp_123").unwrap());
+
+        let registry = load_keys_registry(&keys_path);
+        assert!(registry.contains("GITHUB_TOKEN"), "GITHUB_TOKEN 应在名单内");
+        // provider key 不自动进名单（只有显式 set 的才进）
+        assert!(
+            !registry.contains("DEEPSEEK_API_KEY"),
+            "DEEPSEEK_API_KEY 不应在名单内"
+        );
+    }
+
+    #[test]
+    fn test_remove_unregisters_key_from_keys_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_path = dir.path().join(".env");
+        let keys_path = dir.path().join("secrets.keys");
+        upsert_secret(&env_path, "A", "1").unwrap();
+        upsert_secret(&env_path, "B", "2").unwrap();
+
+        assert!(remove_secret(&env_path, "B").unwrap());
+        let registry = load_keys_registry(&keys_path);
+        assert!(!registry.contains("B"), "删除后 B 应移出名单位");
+        assert!(registry.contains("A"), "A 应仍在名单内");
+    }
+
+    #[test]
+    fn test_load_injectable_only_registry_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_path = dir.path().join(".env");
+        let keys_path = dir.path().join("secrets.keys");
+        // .env 同时有 provider key 和用户存下的 secret
+        std::fs::write(&env_path, "DEEPSEEK_API_KEY=sk-secret\nGITHUB_TOKEN=ghp_xyz\n").unwrap();
+        // 名单只有 GITHUB_TOKEN（模拟用户只 set 了它）
+        std::fs::write(&keys_path, "GITHUB_TOKEN\n").unwrap();
+
+        let injected = load_injectable_secrets(&env_path, &keys_path);
+        assert_eq!(
+            injected,
+            vec![("GITHUB_TOKEN".to_string(), "ghp_xyz".to_string())],
+            "只应注入名单内的键"
+        );
+        // provider key 不应出现在注入结果里
+        assert!(
+            !injected.iter().any(|(k, _)| k == "DEEPSEEK_API_KEY"),
+            "DEEPSEEK_API_KEY 不应被注入子进程环境"
+        );
+    }
+
+    #[test]
+    fn test_load_injectable_empty_registry_injects_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_path = dir.path().join(".env");
+        let keys_path = dir.path().join("secrets.keys"); // 不存在
+        std::fs::write(&env_path, "DEEPSEEK_API_KEY=sk-secret\nWECOM_BOT_SECRET=channel-x\n").unwrap();
+
+        // 名单不存在 → 视为无 secret，任何 .env 键都不注入
+        let injected = load_injectable_secrets(&env_path, &keys_path);
+        assert!(injected.is_empty(), "名单缺失时不应注入任何键");
+    }
+
+    #[test]
+    fn test_list_registered_keys_excludes_provider_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_path = dir.path().join(".env");
+        let keys_path = dir.path().join("secrets.keys");
+        std::fs::write(&env_path, "DEEPSEEK_API_KEY=sk-secret\nGITHUB_TOKEN=ghp_xyz\n").unwrap();
+        std::fs::write(&keys_path, "GITHUB_TOKEN\n").unwrap();
+
+        let keys = list_registered_keys(&env_path, &keys_path);
+        assert_eq!(keys, vec!["GITHUB_TOKEN".to_string()]);
+        assert!(!keys.iter().any(|k| k == "DEEPSEEK_API_KEY"));
     }
 }

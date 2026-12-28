@@ -1443,11 +1443,14 @@ impl Tool for RunCommand {
                 cmd.env("PATH", tools_bin);
             }
         }
-        // Secrets 注入：把 .env 里的键值对作为环境变量传给子进程（只写不读；
-        // 值只出现在子进程环境里，不进对话上下文；.env 本身在受保护文件名单里）
-        for (k, v) in
-            crate::core::secrets::load_secret_env(&crate::core::secrets::env_file_path())
-        {
+        // Secrets 注入：只注入用户经 `rhermes secret set` 显式存下的键
+        // （名单见 <exe_dir>/secrets.keys）；provider API key 等其它 .env 键不进
+        // 子进程环境，避免 `printenv` 导出全部密钥。值只出现在子进程环境里，
+        // 不进对话上下文；.env 本身在受保护文件名单里。
+        for (k, v) in crate::core::secrets::load_injectable_secrets(
+            &crate::core::secrets::env_file_path(),
+            &crate::core::secrets::keys_file_path(),
+        ) {
             cmd.env(k, v);
         }
         // 重要：必须断开 stdin，否则子进程会抢走 TUI 的键盘输入
