@@ -171,6 +171,9 @@ pub struct AgentSession {
     recall_note: Option<String>,
     /// 记忆作用域（None = 取 session_id；Router 分配的 `channel:chat_id` 即用户身份）
     memory_scope: Option<String>,
+    /// 强制按 legacy 处理审批闸门（ACP 专用：ACP 已有自己的 PermissionGate，
+    /// 双重闸门下没有 approver 会把 `Ask` 一律拒掉，故 ACP 保持改造前语义）
+    force_legacy_gate: bool,
     /// 隐身模式（/incognito）：本会话不召回记忆、不写入记忆（蒸馏/自动提炼都跳过）
     incognito: bool,
 }
@@ -242,6 +245,7 @@ impl AgentSession {
             approver: None,
             recall_note: None,
             memory_scope: None,
+            force_legacy_gate: false,
             incognito: false,
         }
     }
@@ -268,6 +272,17 @@ impl AgentSession {
     /// 显式指定记忆作用域（覆盖默认的 session_id）
     pub fn with_memory_scope(mut self, scope: impl Into<String>) -> Self {
         self.memory_scope = Some(scope.into());
+        self
+    }
+
+    /// 强制审批闸门按 legacy 处理（ACP 专用）
+    ///
+    /// ACP 的审批由客户端 PermissionGate 负责（写/命令必问）；如果这里再按
+    /// `[approval] mode` 把闸门算成激活，而 dispatcher 侧并没有接审批器，
+    /// `Ask` 会一律被拒 —— 相当于把 ACP 的命令执行全禁。保持 legacy 即与
+    /// dispatcher 的默认状态一致：只跑白名单 + 硬检查。
+    pub fn with_legacy_approval_gate(mut self) -> Self {
+        self.force_legacy_gate = true;
         self
     }
 
@@ -353,15 +368,18 @@ impl AgentSession {
             .next()
             .unwrap_or_default()
             .to_string();
-        // 闸门对该来源是否生效（非 legacy）：run_command 的硬检查据此跳过旧白名单分支
-        let approval_gate_active =
-            self.config.approval.mode_for(&origin) != crate::core::ApprovalMode::Legacy;
+        // 闸门对该来源是否生效（非 legacy）：run_command 的硬检查据此跳过旧白名单分支。
+        // force_legacy_gate（ACP）优先——必须与 dispatcher 实际是否接了审批器保持一致，
+        // 否则会出现「闸门判定激活但 dispatcher 是 legacy」→ 白名单被跳过且无人审批。
+        let approval_gate_active = !self.force_legacy_gate
+            && self.config.approval.mode_for(&origin) != crate::core::ApprovalMode::Legacy;
         Arc::new(crate::core::SessionScope {
             workspace: self.workspace.clone(),
             context: Arc::clone(&self.context),
             origin,
             approver: self.approver.clone(),
             approval_gate_active,
+            memory_scope: self.memory_scope(),
         })
     }
 
@@ -2250,6 +2268,71 @@ mod context_fold_tests {
         );
 
         crate::core::clear_global_context();
+    }
+
+    /// S3：审批闸门判定必须与 dispatcher 实际状态一致
+    ///
+    /// ACP 的 dispatcher 没接审批器（权限由客户端 PermissionGate 负责），
+    /// 即使用户配了 `[approval] mode = ask`（或 origins 覆盖），ACP 会话
+    /// 也必须按 legacy 走 —— 否则 run_command 会跳过白名单而无人审批。
+    #[test]
+    fn test_acp_forced_legacy_gate() {
+        /// 用指定审批策略造一个最小会话
+        fn session_with_gate(session_id: &str) -> (AgentSession, AgentSession) {
+            let config = SessionConfig {
+                max_rounds: 1,
+                compress_ratio: 0.8,
+                creation_nudge_interval: 0,
+                memory_nudge_interval: 0,
+                tool_result_max_chars: 1000,
+                guardrails_enabled: false,
+                guardrails_max_retries: 0,
+                guardrails_storm_window_secs: 0,
+                guardrails_storm_max_repeats: 0,
+                window_tokens: 128000,
+                nudge_ratio: 0.8,
+                hard_ratio: 0.9,
+                approval: crate::core::ApprovalConfig {
+                    mode: crate::core::ApprovalMode::Ask,
+                    ..Default::default()
+                },
+            };
+            let mk = |id: &str| {
+                let transport = Arc::new(MockTransport {
+                    chat_reply: String::new(),
+                    stream_reply: String::new(),
+                    chat_calls: Mutex::new(0),
+                });
+                let sink = Arc::new(MockSink {
+                    chunks: Mutex::new(Vec::new()),
+                });
+                AgentSession::new(
+                    id.to_string(),
+                    "sys".to_string(),
+                    None,
+                    None,
+                    None,
+                    transport,
+                    sink,
+                    config.clone(),
+                    None,
+                )
+            };
+            (mk(session_id), mk("acp"))
+        }
+
+        let (chat, acp) = session_with_gate("telegram:123");
+        // 普通来源：全局 ask → 闸门激活（dispatcher 侧也已 with_approval）
+        assert!(
+            chat.session_scope().approval_gate_active,
+            "非 legacy 策略下普通来源应激活闸门"
+        );
+        // ACP：强制 legacy → 闸门不激活，与 dispatcher 的 legacy 默认一致
+        let acp = acp.with_legacy_approval_gate();
+        assert!(
+            !acp.session_scope().approval_gate_active,
+            "ACP 必须按 legacy 处理，避免白名单被跳过却无人审批"
+        );
     }
 
     /// D26 P2：两个会话的 BCP 工具各自命中自己的 Context

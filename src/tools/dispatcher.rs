@@ -622,6 +622,7 @@ mod tests {
                 origin: "tui".to_string(),
                 approver: None,
                 approval_gate_active: false,
+                memory_scope: crate::agent::TUI_SCOPE.to_string(),
             })
         };
         let make_calls = || {
@@ -684,6 +685,7 @@ mod tests {
             origin: "tui".to_string(),
             approver,
             approval_gate_active: true,
+            memory_scope: crate::agent::TUI_SCOPE.to_string(),
         })
     }
 

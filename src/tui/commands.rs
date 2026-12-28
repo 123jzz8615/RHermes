@@ -1017,8 +1017,14 @@ impl App {
             self.messages
                 .push(Message::system("用法: /note <内容>  — 记录一条笔记到 MEMORY.md"));
         } else {
-            let md_path = self.memories_dir.join("MEMORY.md");
-            let _ = std::fs::create_dir_all(&self.memories_dir);
+            // TUI 本地会话的记忆作用域：旧全局文件存在时继续写它，否则写 scopes/tui-local
+            let (_, md_path) = crate::agent::resolve_memory_files(
+                &self.memories_dir,
+                crate::agent::TUI_SCOPE,
+            );
+            if let Some(dir) = md_path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
             let now = chrono::Local::now().format("%Y-%m-%d %H:%M");
             let entry = format!("§ [{}] {}", now, note);
             let mut content = crate::tools::memory_read_all(&md_path);

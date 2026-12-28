@@ -458,7 +458,8 @@ impl App {
         );
 
         // ---- 读取 USER.md + MEMORY.md 注入到 prompt（与 Gateway 共用同一实现）----
-        let memory_section = crate::agent::memory_md_section(&self.memories_dir);
+        let memory_section =
+            crate::agent::memory_md_section(&self.memories_dir, crate::agent::TUI_SCOPE);
 
         // ---- 构建系统提示词后缀（工具列表 + 技能占位） ----
         // 工具清单从注册表动态生成，避免「共 17 个」这类硬编码漂移。

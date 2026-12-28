@@ -33,6 +33,9 @@ pub struct SessionScope {
     /// 审批闸门对该来源是否生效（策略非 legacy）。
     /// run_command 的硬检查据此跳过旧的白名单分支（白名单已由闸门先行裁决）。
     pub approval_gate_active: bool,
+    /// 记忆作用域（`channel:chat_id` / `tui:local` / `acp`）。
+    /// 文件型记忆（USER.md / MEMORY.md）与 memory 工具按它隔离。
+    pub memory_scope: String,
 }
 
 tokio::task_local! {
@@ -138,6 +141,7 @@ mod tests {
             origin: "tui".to_string(),
             approver: None,
             approval_gate_active: false,
+            memory_scope: crate::agent::TUI_SCOPE.to_string(),
         })
     }
 

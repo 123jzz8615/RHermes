@@ -118,13 +118,22 @@ impl Tool for Memory {
         let content = get_optional_string(&args, "content").unwrap_or_default();
         let old_text = get_optional_string(&args, "old_text").unwrap_or_default();
 
-        // 解析目标文件
+        // 解析目标文件：按当前会话的记忆作用域隔离（S2）
+        // scope = 会话 key（`channel:chat_id`）；无 task-local 作用域（TUI / 旧路径）→ tui:local。
+        // tui:local 且旧全局文件存在时，resolve 会继续用旧路径（升级不丢记忆）。
         let path_mgr = crate::core::PathManager::detect();
         let memories_dir = path_mgr.data_root().join("memories");
-        std::fs::create_dir_all(&memories_dir)
-            .map_err(|e| ToolError::ExecutionFailed(format!("创建目录失败: {e}")))?;
+        let scope = crate::core::current_scope()
+            .map(|s| s.memory_scope.clone())
+            .unwrap_or_else(|| crate::agent::TUI_SCOPE.to_string());
+        let (user_md_path, memory_md_path) =
+            crate::agent::resolve_memory_files(&memories_dir, &scope);
+        if let Some(dir) = user_md_path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| ToolError::ExecutionFailed(format!("创建目录失败: {e}")))?;
+        }
 
-        let (file_name, max_chars) = match target.as_str() {
+        let (file_name, file_path, max_chars) = match target.as_str() {
             "user" => {
                 // USER.md 需要配置显式启用
                 let cfg = crate::tools::get_global_config();
@@ -136,16 +145,15 @@ impl Tool for Memory {
                     return Err(ToolError::ExecutionFailed(
                         "用户画像记忆(USER.md)未启用。请在 config.toml 中设置 [memory] user_profile_enabled = true 后重试。".into()));
                 }
-                ("USER.md", 1375)
+                ("USER.md", user_md_path, 1375)
             }
-            "memory" => ("MEMORY.md", 2200),
+            "memory" => ("MEMORY.md", memory_md_path, 2200),
             _ => {
                 return Err(ToolError::ExecutionFailed(format!(
                     "不支持的 target: {target}，仅支持 user 和 memory"
                 )));
             }
         };
-        let file_path = memories_dir.join(file_name);
         // 延迟创建：文件不存在时自动创建（首次调用时）
         if !file_path.exists() {
             std::fs::write(&file_path, "")

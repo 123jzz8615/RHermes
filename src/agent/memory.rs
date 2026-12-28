@@ -151,19 +151,81 @@ pub const TUI_SCOPE: &str = "tui:local";
 /// 召回相对阈值：相关度低于最佳命中这个比例的结果丢弃（0.25 = 只保留 ≥25% 最佳相关度的）
 pub const RECALL_RELATIVE_FLOOR: f64 = 0.25;
 
-/// 读取 memories 目录下的 USER.md / MEMORY.md，拼成系统提示词里的记忆段
+/// 把一个会话 scope 转成安全的目录名（纯函数）
 ///
-/// TUI 与 Gateway 共用（此前只有 TUI 注入 —— 渠道会话看不到文件型记忆）。
-/// 文件不存在 / 为空 → 返回空串。
-pub fn memory_md_section(memories_dir: &Path) -> String {
+/// - 只保留 ASCII 字母数字、`_`、`-`；其余字符按 UTF-8 字节转义成 `%XX`
+///   （`:`、`/`、`\`、`<`、`>`、`|`、`?`、`*`、`"`、`.` 等全部不落进路径）；
+/// - 末尾追加 scope 的 8 位 FNV-1a 哈希，保证**大小写不敏感文件系统**上
+///   `Telegram:1` 与 `telegram:1` 也不会落进同一目录（转义本身是单射的，
+///   哈希只用来区分大小写折叠后的撞名）。
+pub fn scope_dir_name(scope: &str) -> String {
+    let mut out = String::with_capacity(scope.len() * 3 + 9);
+    for ch in scope.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            out.push(ch);
+        } else {
+            let mut buf = [0u8; 4];
+            for b in ch.encode_utf8(&mut buf).bytes() {
+                out.push('%');
+                out.push(char::from_digit((b >> 4) as u32, 16).unwrap().to_ascii_uppercase());
+                out.push(char::from_digit((b & 0xf) as u32, 16).unwrap().to_ascii_uppercase());
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push('_');
+    }
+    let mut hash: u32 = 0x811c_9dc5;
+    for b in scope.as_bytes() {
+        hash ^= *b as u32;
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    format!("{out}-{hash:08x}")
+}
+
+/// 旧版全局记忆文件路径（`memories/{USER.md,MEMORY.md}`）
+///
+/// 升级前所有会话共用这一份；现在语义上归 `tui:local` 所有。
+pub fn legacy_memory_files(memories_dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    (memories_dir.join("USER.md"), memories_dir.join("MEMORY.md"))
+}
+
+/// 指定 scope 的记忆文件路径（`memories/scopes/<安全目录名>/{USER.md,MEMORY.md}`）
+pub fn scoped_memory_files(
+    memories_dir: &Path,
+    scope: &str,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = memories_dir.join("scopes").join(scope_dir_name(scope));
+    (dir.join("USER.md"), dir.join("MEMORY.md"))
+}
+
+/// 读写记忆文件实际使用的路径
+///
+/// 向后兼容：`tui:local` 且旧的全局文件仍存在时继续用旧路径（升级不丢记忆，
+/// 也不产生两份互相覆盖的副本）；其它情况一律走 scope 目录。
+pub fn resolve_memory_files(
+    memories_dir: &Path,
+    scope: &str,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let (legacy_user, legacy_memory) = legacy_memory_files(memories_dir);
+    if scope == TUI_SCOPE && (legacy_user.exists() || legacy_memory.exists()) {
+        return (legacy_user, legacy_memory);
+    }
+    scoped_memory_files(memories_dir, scope)
+}
+
+/// 读取某 scope 的 USER.md / MEMORY.md，拼成系统提示词里的记忆段
+///
+/// TUI 传 [`TUI_SCOPE`]；Router 在创建会话时按该会话的 scope 注入（Gateway 的
+/// 系统提示词是全局一份，不能在那里按 scope 注入）。文件不存在 / 为空 → 空串。
+pub fn memory_md_section(memories_dir: &Path, scope: &str) -> String {
     let mut parts = Vec::new();
-    let user_md = memories_dir.join("USER.md");
+    let (user_md, memory_md) = resolve_memory_files(memories_dir, scope);
     if let Ok(content) = std::fs::read_to_string(&user_md) {
         if !content.trim().is_empty() {
             parts.push(format!("\n## 持久记忆（跨会话保留）\n{}\n", content.trim()));
         }
     }
-    let memory_md = memories_dir.join("MEMORY.md");
     if let Ok(content) = std::fs::read_to_string(&memory_md) {
         if !content.trim().is_empty() {
             parts.push(format!("\n## 笔记记忆\n{}\n", content.trim()));
@@ -1509,17 +1571,18 @@ mod tests {
         assert!(hits[0].content.contains("网格"));
     }
 
-    // ---- 文件型记忆注入（TUI / Gateway 共用）----
+    // ---- 文件型记忆注入（按 scope 隔离）----
 
     #[test]
     fn test_memory_md_section_includes_user_and_memory_files() {
         let dir = tempfile::tempdir().unwrap();
         // 空目录 → 空串
-        assert!(memory_md_section(dir.path()).is_empty());
+        assert!(memory_md_section(dir.path(), TUI_SCOPE).is_empty());
 
         std::fs::write(dir.path().join("USER.md"), "用户偏好简洁回复\n").unwrap();
         std::fs::write(dir.path().join("MEMORY.md"), "项目用 pytest\n").unwrap();
-        let section = memory_md_section(dir.path());
+        // 旧全局文件属于 tui:local（向后兼容）
+        let section = memory_md_section(dir.path(), TUI_SCOPE);
         assert!(section.contains("## 持久记忆（跨会话保留）"), "应含 USER.md 段: {section}");
         assert!(section.contains("用户偏好简洁回复"));
         assert!(section.contains("## 笔记记忆"), "应含 MEMORY.md 段: {section}");
@@ -1527,9 +1590,85 @@ mod tests {
 
         // 空白内容文件 → 不产生空段
         std::fs::write(dir.path().join("USER.md"), "   \n").unwrap();
-        let section = memory_md_section(dir.path());
+        let section = memory_md_section(dir.path(), TUI_SCOPE);
         assert!(!section.contains("持久记忆"), "空白 USER.md 不应成段: {section}");
         assert!(section.contains("笔记记忆"));
+    }
+
+    /// S2：scope → 目录名必须可落在文件系统里，且不同 scope 不撞名
+    #[test]
+    fn test_scope_dir_name_is_filesystem_safe_and_unique() {
+        let name = scope_dir_name("telegram:123456");
+        assert!(!name.contains(':'), "不得保留 ':'：{name}");
+        assert!(!name.contains('/') && !name.contains('\\'), "不得含路径分隔符：{name}");
+        assert!(!name.contains('*') && !name.contains('?') && !name.contains('|'));
+        assert!(name.starts_with("telegram%3A123456"), "可读前缀应保留：{name}");
+
+        // 不同 scope → 不同目录名（含大小写折叠场景）
+        assert_ne!(scope_dir_name("telegram:123"), scope_dir_name("telegram:124"));
+        assert_ne!(scope_dir_name("Telegram:123"), scope_dir_name("telegram:123"));
+        assert_ne!(scope_dir_name("wechat:a/b"), scope_dir_name("wechat:a_b"));
+        assert_ne!(scope_dir_name(".."), scope_dir_name("."));
+        // 同一 scope 稳定
+        assert_eq!(scope_dir_name("tui:local"), scope_dir_name("tui:local"));
+        // 产物永远不是 "." / ".."
+        for s in ["", ".", "..", "/", "\\", "a b"] {
+            let n = scope_dir_name(s);
+            assert!(!n.is_empty() && n != "." && n != "..", "scope={s:?} → {n}");
+        }
+    }
+
+    /// S2：两个微信会话的文件型记忆互不可见
+    #[test]
+    fn test_file_memory_isolated_per_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a_user, a_memory) = scoped_memory_files(dir.path(), "wechat:userA");
+        let (b_user, b_memory) = scoped_memory_files(dir.path(), "wechat:userB");
+        std::fs::create_dir_all(a_user.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(b_user.parent().unwrap()).unwrap();
+        std::fs::write(&a_user, "A 的画像\n").unwrap();
+        std::fs::write(&a_memory, "A 的笔记\n").unwrap();
+        std::fs::write(&b_user, "B 的画像\n").unwrap();
+        std::fs::write(&b_memory, "B 的笔记\n").unwrap();
+
+        let a = memory_md_section(dir.path(), "wechat:userA");
+        assert!(a.contains("A 的画像") && a.contains("A 的笔记"), "{a}");
+        assert!(!a.contains("B 的画像") && !a.contains("B 的笔记"), "A 不应看到 B: {a}");
+
+        let b = memory_md_section(dir.path(), "wechat:userB");
+        assert!(b.contains("B 的画像") && !b.contains("A 的画像"), "{b}");
+
+        // 未写过的新会话 → 空串（不会兜底到别人的文件）
+        assert!(memory_md_section(dir.path(), "telegram:999").is_empty());
+        // 旧全局文件只属于 tui:local，其它 scope 不继承
+        std::fs::write(dir.path().join("USER.md"), "旧全局画像\n").unwrap();
+        assert!(memory_md_section(dir.path(), "wechat:userA").contains("A 的画像"));
+        assert!(!memory_md_section(dir.path(), "wechat:userA").contains("旧全局画像"));
+        assert!(memory_md_section(dir.path(), TUI_SCOPE).contains("旧全局画像"));
+    }
+
+    /// S2 向后兼容：旧全局文件存在时 tui:local 仍读写旧路径（升级不丢记忆）
+    #[test]
+    fn test_legacy_files_still_belong_to_tui_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let (legacy_user, legacy_memory) = legacy_memory_files(dir.path());
+        std::fs::write(&legacy_user, "老用户画像\n").unwrap();
+        std::fs::write(&legacy_memory, "老笔记\n").unwrap();
+
+        let (user, memory) = resolve_memory_files(dir.path(), TUI_SCOPE);
+        assert_eq!(user, legacy_user, "旧文件存在时应继续用旧路径");
+        assert_eq!(memory, legacy_memory);
+
+        // 其它 scope 走各自目录，不碰旧文件
+        let (other_user, other_memory) = resolve_memory_files(dir.path(), "telegram:1");
+        assert_ne!(other_user, legacy_user);
+        assert_ne!(other_memory, legacy_memory);
+        assert!(other_user.to_string_lossy().contains("scopes"));
+
+        // 旧文件不存在时，tui:local 也落到 scopes 目录（新装环境）
+        let fresh = tempfile::tempdir().unwrap();
+        let (fresh_user, _) = resolve_memory_files(fresh.path(), TUI_SCOPE);
+        assert!(fresh_user.to_string_lossy().contains("scopes"));
     }
 
     // ---- 召回：相关度阈值 + access_count 加权 ----

@@ -24,8 +24,24 @@ enum KbCommand {
     Stop,
 }
 
+/// 一个已签出的会话回合：调用方独占 AgentSession 执行慢段，期间不持有路由器
+pub struct RouterTurn {
+    key: String,
+    session: AgentSession,
+    inbound: InboundMessage,
+}
+
+impl RouterTurn {
+    /// 执行本回合（LLM 循环 + 工具）。慢段：可能几十秒到几分钟，不持有 SessionRouter。
+    pub async fn run(&mut self) {
+        self.session.handle_message(&self.inbound.content).await;
+    }
+}
+
 pub struct SessionRouter {
     sessions: HashMap<String, AgentSession>,
+    /// 已签出（正在执行回合）的会话 key：防止同一会话被并发签到
+    in_flight: std::collections::HashSet<String>,
     dispatcher: Option<ToolDispatcher>,
     memory: Option<Arc<Mutex<MemorySystem>>>,
     skill_engine: Option<Arc<Mutex<SkillEngine>>>,
@@ -270,6 +286,7 @@ impl SessionRouter {
     ) -> Self {
         Self {
             sessions: HashMap::new(),
+            in_flight: std::collections::HashSet::new(),
             dispatcher,
             memory,
             skill_engine,
@@ -316,9 +333,32 @@ impl SessionRouter {
         }
     }
 
-    /// 路由一条入站消息到对应的 AgentSession
+    /// 路由一条入站消息到对应的 AgentSession（顺序执行版：签到 → 回合 → 收敛）
+    ///
+    /// 单线程调用方（测试、旧路径）用这个；Gateway 走 [`Self::checkout_turn`] +
+    /// [`RouterTurn::run`] + [`Self::finish_turn`]，让不同会话的回合真正并发。
     pub async fn dispatch(&mut self, inbound: InboundMessage) {
+        if let Some(mut turn) = self.checkout_turn(inbound).await {
+            turn.run().await;
+            self.finish_turn(turn).await;
+        }
+    }
+
+    /// dispatch 的「快段」：命令拦截 / 建会话 / 会话签到（把会话从 map 取出，独占执行一轮）
+    ///
+    /// 返回 `Some(turn)` 时调用方应在**不持有 `SessionRouter`** 的情况下
+    /// `turn.run().await`（慢段），随后 `finish_turn(turn)` 交回会话；返回 `None`
+    /// 表示该消息已被就地处理（命令回复、/new、/side 等）。
+    ///
+    /// 同一 key 不允许并发签到（`in_flight` 守卫）：正常由 Gateway 的每会话
+    /// 串行车道保证，守卫只是防止误用时把在建会话丢掉。
+    pub async fn checkout_turn(&mut self, inbound: InboundMessage) -> Option<RouterTurn> {
         let key = format!("{}:{}", inbound.channel, inbound.chat_id);
+
+        if self.in_flight.contains(&key) {
+            tracing::warn!("[router] 会话 {key} 已有回合在执行，跳过并发签到（应由每会话车道串行化）");
+            return None;
+        }
 
         // 1.8：新一轮开始前复位取消信号（上一轮的取消不应波及本轮）
         if let Some(ref cancel) = self.cancel {
@@ -337,7 +377,7 @@ impl SessionRouter {
             };
             self.reply_to_channel(&inbound.channel, &inbound.chat_id, reply)
                 .await;
-            return;
+            return None;
         }
 
         // 拦截斜杠命令（Gateway 模式）——边界匹配：/model 完整命中或后跟空白参数
@@ -347,7 +387,7 @@ impl SessionRouter {
             if !reply.is_empty() {
                 self.reply_to_channel(&inbound.channel, &inbound.chat_id, &reply)
                     .await;
-                return;
+                return None;
             }
         }
 
@@ -355,7 +395,7 @@ impl SessionRouter {
         // 带当前会话上下文问一个支线问题，不写入主上下文（不动 log / 折叠账本）
         if matches_command(&inbound.content, "/side") {
             self.handle_side_question(&inbound).await;
-            return;
+            return None;
         }
 
         // 拦截 /incognito：切换本会话隐身模式（不召回、不写记忆、不蒸馏）
@@ -372,7 +412,7 @@ impl SessionRouter {
             };
             self.reply_to_channel(&inbound.channel, &inbound.chat_id, &msg)
                 .await;
-            return;
+            return None;
         }
 
         // 拦截 /memory：记忆管理（/memory forget 清空本会话作用域的记忆）
@@ -404,7 +444,7 @@ impl SessionRouter {
             };
             self.reply_to_channel(&inbound.channel, &inbound.chat_id, &msg)
                 .await;
-            return;
+            return None;
         }
 
         // 拦截知识库学习模式命令（Gateway 模式，全通道）
@@ -423,7 +463,7 @@ impl SessionRouter {
                     KbCommand::Stop
                 };
                 self.handle_kb_mode_command(&inbound, cmd).await;
-                return;
+                return None;
             }
         }
 
@@ -458,6 +498,18 @@ impl SessionRouter {
                 session.append_volatile(&self.volatile_text);
             }
 
+            // 文件型记忆（USER.md / MEMORY.md）按本会话 scope 注入（S2）。
+            // Gateway 的系统提示词是全局一份，不能在那里注入——否则 A 的画像会进
+            // B 的提示词。这里 scope = session key（`channel:chat_id`）。
+            let memories_dir = crate::core::PathManager::detect()
+                .data_root()
+                .join("memories");
+            let mem_section =
+                crate::agent::memory_md_section(&memories_dir, &session.memory_scope());
+            if !mem_section.is_empty() {
+                session.append_volatile(&mem_section);
+            }
+
             // 3.4：--resume 恢复的屏幕历史回填模型上下文（仅首个 TUI 本地会话，
             // 且必须在 append_volatile 之后灌入；超长历史由既有折叠机制处理）
             if self.resume_key.as_deref() == Some(key.as_str()) {
@@ -470,34 +522,50 @@ impl SessionRouter {
             self.sessions.insert(key.clone(), session);
         }
 
-        // 处理消息
-        if let Some(session) = self.sessions.get_mut(&key) {
-            session.handle_message(&inbound.content).await;
+        // 签到：把会话从 map 取出，交给调用方在不持有路由器时执行慢段（S4）
+        let session = self.sessions.remove(&key)?;
+        self.in_flight.insert(key.clone());
+        Some(RouterTurn {
+            key,
+            session,
+            inbound,
+        })
+    }
 
-            // 渠道会话消息落盘（session_messages 表）：此前只有 TUI 存。
-            // TUI 自己有保存路径（用 TUI 的 session_id），这里只为非 tui 渠道写（session key 作 id）。
-            if inbound.channel != "tui" {
-                if let Some(mem) = self.memory.clone() {
-                    let ctx = session.context_handle();
-                    let msgs: Vec<crate::tui::Message> = match ctx.lock() {
-                        Ok(g) => g.messages(),
-                        Err(p) => p.into_inner().messages(),
-                    }
-                    .into_iter()
-                    .map(|m| crate::tui::Message {
-                        role: m.role,
-                        content: m.content,
-                        tool_output: None,
-                    })
-                    .collect();
-                    if let Ok(m) = mem.lock() {
-                        if let Err(e) = m.save_session_messages(&key, &msgs) {
-                            tracing::warn!("渠道会话消息落盘失败: {e}");
-                        }
+    /// 回合收敛：渠道会话消息落盘 + 会话放回 map
+    pub async fn finish_turn(&mut self, turn: RouterTurn) {
+        let RouterTurn {
+            key,
+            session,
+            inbound,
+        } = turn;
+
+        // 渠道会话消息落盘（session_messages 表）：此前只有 TUI 存。
+        // TUI 自己有保存路径（用 TUI 的 session_id），这里只为非 tui 渠道写（session key 作 id）。
+        if inbound.channel != "tui" {
+            if let Some(mem) = self.memory.clone() {
+                let ctx = session.context_handle();
+                let msgs: Vec<crate::tui::Message> = match ctx.lock() {
+                    Ok(g) => g.messages(),
+                    Err(p) => p.into_inner().messages(),
+                }
+                .into_iter()
+                .map(|m| crate::tui::Message {
+                    role: m.role,
+                    content: m.content,
+                    tool_output: None,
+                })
+                .collect();
+                if let Ok(m) = mem.lock() {
+                    if let Err(e) = m.save_session_messages(&key, &msgs) {
+                        tracing::warn!("渠道会话消息落盘失败: {e}");
                     }
                 }
             }
         }
+
+        self.sessions.insert(key.clone(), session);
+        self.in_flight.remove(&key);
     }
 
     /// Side Chat（旁路提问）：`/side <问题>`
@@ -1604,6 +1672,55 @@ mod tests {
             None,
             std::path::PathBuf::from("Z:\\__rhermes_no_such_config__.toml"),
         )
+    }
+
+    /// S4：一个会话的回合签出执行中，其它会话的入站不被阻塞
+    ///
+    /// 签出后慢段（LLM 回合）不持有 SessionRouter，因此 u2 的 dispatch 能完整跑完；
+    /// 同一 key 在签出期间拒绝并发签到（同会话保序的前提）。
+    #[tokio::test]
+    async fn test_turn_checkout_does_not_block_other_sessions() {
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut router = spy_router(captured.clone());
+
+        // u1 的慢回合正在执行：会话已签出（模拟 handle_message 还没返回）
+        let mut turn = router
+            .checkout_turn(InboundMessage::new("test", "u1", "慢回合"))
+            .await
+            .expect("u1 应签到成功");
+        assert_eq!(router.session_count(), 0, "签出期间会话不在 map 里");
+
+        // 同一 key 的并发签到必须被拒（同会话保序；正常由 gateway 车道保证）
+        assert!(
+            router
+                .checkout_turn(InboundMessage::new("test", "u1", "并发消息"))
+                .await
+                .is_none(),
+            "同一会话不允许并发签到"
+        );
+
+        // 另一个会话的完整 dispatch 必须能在短期内跑完，而不是等 u1
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            router.dispatch(InboundMessage::new("test", "u2", "另一会话")),
+        )
+        .await
+        .expect("u2 不应被 u1 的进行中回合阻塞");
+        assert_eq!(router.session_count(), 1, "u2 会话应已建好（u1 仍签出）");
+
+        // u1 收敛回 map：会话没有丢
+        turn.run().await;
+        router.finish_turn(turn).await;
+        assert_eq!(router.session_count(), 2, "u1 收敛后两个会话都在");
+        // u1 的消息真的进了它自己的上下文
+        assert!(
+            captured
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|msgs| msgs.iter().any(|m| m.content.contains("慢回合"))),
+            "u1 的回合应真的执行过"
+        );
     }
 
     /// 1.7：/new 丢弃会话，下一条消息拿到空白上下文

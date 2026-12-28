@@ -796,6 +796,46 @@ fn test_run_command_not_parallel_safe() {
     assert!(!tool.parallel_safe());
 }
 
+/// run_command 超时必须终止子进程（kill_on_drop）：否则孤儿进程继续运行，
+/// 且仍持有注入的 secret 环境变量
+#[tokio::test]
+async fn test_run_command_timeout_kills_child() {
+    let dir = tempfile::tempdir().expect("创建临时目录失败");
+    let marker = dir.path().join("marker.txt");
+    // 子进程要 3 秒后才写 marker；给 1 秒超时 → 进程必须被杀，marker 不应出现
+    #[cfg(windows)]
+    let command = format!(
+        "ping -n 4 127.0.0.1 >nul && echo done>\"{}\"",
+        marker.display()
+    );
+    #[cfg(not(windows))]
+    let command = format!("sleep 3 && echo done > \"{}\"", marker.display());
+
+    let start = std::time::Instant::now();
+    let err = with_test_workspace(
+        dir.path(),
+        RunCommand::new(None).execute(serde_json::json!({
+            "command": command,
+            "timeout": 1
+        })),
+    )
+    .await
+    .expect_err("超时必须返回错误");
+    assert!(err.to_string().contains("命令超时"), "实际错误: {err}");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(3),
+        "超时应立即返回（实际 {:?}）",
+        start.elapsed()
+    );
+
+    // 等过子进程原本的写入时刻：若没被杀掉，marker 会被写出来
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    assert!(
+        !marker.exists(),
+        "超时后子进程应已被终止，不应再写出 marker"
+    );
+}
+
 #[test]
 fn test_search_content_parallel_safe() {
     let tool = SearchContent;
@@ -960,6 +1000,7 @@ async fn test_session_scope_workspace_isolates_tools() {
             origin: "tui".to_string(),
             approver: None,
             approval_gate_active: false,
+            memory_scope: crate::agent::TUI_SCOPE.to_string(),
         })
     };
     let norm = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
@@ -1061,6 +1102,7 @@ async fn test_search_and_glob_reject_workspace_escape() {
         origin: "tui".to_string(),
         approver: None,
         approval_gate_active: false,
+        memory_scope: crate::agent::TUI_SCOPE.to_string(),
     });
 
     let sibling_file = sibling.join("secret.txt").to_string_lossy().to_string();
@@ -1274,6 +1316,7 @@ async fn with_test_workspace<T>(
         origin: "tui".to_string(),
         approver: None,
         approval_gate_active: false,
+        memory_scope: crate::agent::TUI_SCOPE.to_string(),
     });
     crate::core::with_session_scope(scope, fut).await
 }

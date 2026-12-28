@@ -562,6 +562,7 @@ mod tests {
             origin: "tui".to_string(),
             approver: None,
             approval_gate_active: false,
+            memory_scope: crate::agent::TUI_SCOPE.to_string(),
         });
 
         let result = crate::core::with_session_scope(scope, async move {
@@ -614,6 +615,7 @@ mod tests {
             origin: "tui".to_string(),
             approver: None,
             approval_gate_active: false,
+            memory_scope: crate::agent::TUI_SCOPE.to_string(),
         });
 
         let inside = crate::core::with_session_scope(scope.clone(), async {
@@ -705,6 +707,7 @@ mod tests {
             origin: "tui".to_string(),
             approver: None,
             approval_gate_active: false,
+            memory_scope: crate::agent::TUI_SCOPE.to_string(),
         });
 
         let out = crate::core::with_session_scope(scope, async move {
@@ -751,6 +754,7 @@ mod tests {
             origin: "tui".to_string(),
             approver: None,
             approval_gate_active: false,
+            memory_scope: crate::agent::TUI_SCOPE.to_string(),
         });
 
         crate::core::with_session_scope(scope, async move {

@@ -122,9 +122,15 @@ impl Tool for RunCommand {
             cmd.current_dir(&cwd);
         }
 
+        // 超时/取消时 `output()` 的 future 会被丢弃，其内部的 Child 随之 drop：
+        // kill_on_drop 保证子进程收到 kill，不留仍持有密钥环境变量的孤儿进程
+        // （与 hooks.rs 的进程外 churn 口径一致）。
+        cmd.kill_on_drop(true);
         let output = tokio::time::timeout(Duration::from_secs(timeout), cmd.output())
             .await
-            .map_err(|_| ToolError::ExecutionFailed("命令超时".into()))?
+            .map_err(|_| {
+                ToolError::ExecutionFailed(format!("命令超时（{timeout}s），子进程已终止"))
+            })?
             .map_err(|e| ToolError::ExecutionFailed(format!("命令执行失败: {e}")))?;
 
         let mut result = String::new();

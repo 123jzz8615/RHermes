@@ -350,7 +350,10 @@ async fn build_and_register_session(
     )
     .with_workspace(cwd.to_string_lossy().to_string())
     // ACP 的 session_id 由客户端每次下发（随机/uuid），不能当记忆作用域 → 统一 "acp"
-    .with_memory_scope("acp");
+    .with_memory_scope("acp")
+    // 审批闸门与 dispatcher 保持一致：ACP 的权限由客户端 PermissionGate 负责，
+    // dispatcher 未接审批器 → 这里强制 legacy（白名单 + 硬检查，行为同改造前）
+    .with_legacy_approval_gate();
     agent.append_volatile(&format!(
         "## 当前环境\n工作目录: {}\n（ACP 模式：客户端为编辑器/IDE，工具操作以该目录为工作区）",
         cwd.display()
