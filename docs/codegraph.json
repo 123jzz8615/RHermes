@@ -2,10 +2,10 @@
   "version": "0.8.7",
   "generated": "2026-12-28",
   "totals": {
-    "files": 98,
-    "lines": 60260,
-    "pub_fns": 604,
-    "tests": 743,
+    "files": 118,
+    "lines": 61225,
+    "pub_fns": 614,
+    "tests": 762,
     "traits": [
       "Approver",
       "Channel",
@@ -35,7 +35,7 @@
     },
     "agent": {
       "files": 10,
-      "lines": 10035,
+      "lines": 10012,
       "pub_fns": 109,
       "tests": 126,
       "traits": [
@@ -52,7 +52,7 @@
     },
     "api": {
       "files": 1,
-      "lines": 1195,
+      "lines": 1192,
       "pub_fns": 11,
       "tests": 11,
       "traits": [],
@@ -62,8 +62,8 @@
       ]
     },
     "channel": {
-      "files": 11,
-      "lines": 4742,
+      "files": 12,
+      "lines": 4750,
       "pub_fns": 49,
       "tests": 34,
       "traits": [
@@ -77,10 +77,10 @@
       ]
     },
     "core": {
-      "files": 11,
-      "lines": 6969,
-      "pub_fns": 94,
-      "tests": 110,
+      "files": 12,
+      "lines": 7207,
+      "pub_fns": 104,
+      "tests": 115,
       "traits": [],
       "deps": [
         "tui"
@@ -88,7 +88,7 @@
     },
     "debug": {
       "files": 1,
-      "lines": 360,
+      "lines": 351,
       "pub_fns": 8,
       "tests": 6,
       "traits": [],
@@ -117,7 +117,7 @@
     },
     "judge": {
       "files": 3,
-      "lines": 728,
+      "lines": 724,
       "pub_fns": 17,
       "tests": 10,
       "traits": [],
@@ -135,7 +135,7 @@
     },
     "lib": {
       "files": 1,
-      "lines": 1031,
+      "lines": 1034,
       "pub_fns": 3,
       "tests": 3,
       "traits": [],
@@ -155,7 +155,7 @@
     },
     "mcp": {
       "files": 8,
-      "lines": 2737,
+      "lines": 2725,
       "pub_fns": 59,
       "tests": 22,
       "traits": [
@@ -168,7 +168,7 @@
     },
     "plugin": {
       "files": 4,
-      "lines": 777,
+      "lines": 768,
       "pub_fns": 16,
       "tests": 11,
       "traits": [
@@ -206,10 +206,10 @@
       ]
     },
     "tools": {
-      "files": 20,
-      "lines": 13926,
+      "files": 32,
+      "lines": 14621,
       "pub_fns": 83,
-      "tests": 175,
+      "tests": 189,
       "traits": [
         "Approver",
         "Tool",
@@ -224,8 +224,8 @@
       ]
     },
     "tui": {
-      "files": 10,
-      "lines": 9463,
+      "files": 16,
+      "lines": 9544,
       "pub_fns": 82,
       "tests": 170,
       "traits": [],
@@ -319,10 +319,11 @@
       "tests": 7
     },
     "agent/event_sink.rs": {
-      "lines": 313,
+      "lines": 314,
       "deps": [
         "api",
-        "channel"
+        "channel",
+        "core"
       ],
       "mods": [],
       "pub_fns": 2,
@@ -336,7 +337,7 @@
       "tests": 7
     },
     "agent/guardrails.rs": {
-      "lines": 209,
+      "lines": 211,
       "deps": [
         "agent",
         "tools"
@@ -353,7 +354,7 @@
       "tests": 6
     },
     "agent/memory.rs": {
-      "lines": 1601,
+      "lines": 1586,
       "deps": [],
       "mods": [],
       "pub_fns": 25,
@@ -408,7 +409,7 @@
       "tests": 20
     },
     "agent/router.rs": {
-      "lines": 2055,
+      "lines": 2059,
       "deps": [
         "agent",
         "channel",
@@ -444,7 +445,7 @@
       "tests": 25
     },
     "agent/skill.rs": {
-      "lines": 1066,
+      "lines": 1051,
       "deps": [],
       "mods": [],
       "pub_fns": 30,
@@ -475,7 +476,7 @@
       "tests": 2
     },
     "api/mod.rs": {
-      "lines": 1195,
+      "lines": 1192,
       "deps": [
         "core",
         "provider"
@@ -504,6 +505,19 @@
       "pub_traits": [],
       "tests": 11
     },
+    "channel/error.rs": {
+      "lines": 22,
+      "deps": [
+        "channel"
+      ],
+      "mods": [],
+      "pub_fns": 0,
+      "pub_structs": [
+        "ChannelError"
+      ],
+      "pub_traits": [],
+      "tests": 0
+    },
     "channel/manager.rs": {
       "lines": 131,
       "deps": [
@@ -518,9 +532,10 @@
       "tests": 0
     },
     "channel/mod.rs": {
-      "lines": 165,
+      "lines": 167,
       "deps": [],
       "mods": [
+        "error",
         "manager",
         "types",
         "qq",
@@ -539,8 +554,10 @@
       "tests": 0
     },
     "channel/qq/api.rs": {
-      "lines": 321,
-      "deps": [],
+      "lines": 317,
+      "deps": [
+        "core"
+      ],
       "mods": [],
       "pub_fns": 5,
       "pub_structs": [
@@ -571,7 +588,7 @@
       "tests": 7
     },
     "channel/telegram/api.rs": {
-      "lines": 225,
+      "lines": 212,
       "deps": [],
       "mods": [],
       "pub_fns": 6,
@@ -588,7 +605,7 @@
       "tests": 0
     },
     "channel/telegram/mod.rs": {
-      "lines": 431,
+      "lines": 437,
       "deps": [
         "channel",
         "core"
@@ -605,11 +622,12 @@
       "tests": 0
     },
     "channel/telegram/sink.rs": {
-      "lines": 172,
+      "lines": 173,
       "deps": [
         "agent",
         "api",
-        "channel"
+        "channel",
+        "core"
       ],
       "mods": [],
       "pub_fns": 1,
@@ -661,7 +679,7 @@
       "tests": 0
     },
     "channel/wecom/stream.rs": {
-      "lines": 1373,
+      "lines": 1367,
       "deps": [
         "channel",
         "core"
@@ -689,7 +707,7 @@
       "tests": 0
     },
     "core/config.rs": {
-      "lines": 2875,
+      "lines": 2866,
       "deps": [],
       "mods": [],
       "pub_fns": 10,
@@ -779,8 +797,19 @@
       "pub_traits": [],
       "tests": 0
     },
+    "core/lock.rs": {
+      "lines": 54,
+      "deps": [
+        "core"
+      ],
+      "mods": [],
+      "pub_fns": 3,
+      "pub_structs": [],
+      "pub_traits": [],
+      "tests": 0
+    },
     "core/mod.rs": {
-      "lines": 63,
+      "lines": 64,
       "deps": [],
       "mods": [
         "archive",
@@ -788,6 +817,7 @@
         "context",
         "context_fold",
         "http_client",
+        "lock",
         "path",
         "prefix_cache",
         "secrets",
@@ -822,13 +852,13 @@
       "tests": 4
     },
     "core/secrets.rs": {
-      "lines": 266,
+      "lines": 458,
       "deps": [],
       "mods": [],
-      "pub_fns": 8,
+      "pub_fns": 15,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 7
+      "tests": 12
     },
     "core/session_scope.rs": {
       "lines": 230,
@@ -856,7 +886,7 @@
       "tests": 5
     },
     "debug.rs": {
-      "lines": 360,
+      "lines": 351,
       "deps": [],
       "mods": [],
       "pub_fns": 8,
@@ -906,7 +936,7 @@
       "tests": 1
     },
     "judge/client.rs": {
-      "lines": 231,
+      "lines": 227,
       "deps": [
         "core",
         "judge"
@@ -1024,7 +1054,7 @@
       "tests": 7
     },
     "lib.rs": {
-      "lines": 1031,
+      "lines": 1034,
       "deps": [
         "channel",
         "core",
@@ -1073,8 +1103,10 @@
       "tests": 0
     },
     "mcp/adapter.rs": {
-      "lines": 632,
-      "deps": [],
+      "lines": 633,
+      "deps": [
+        "core"
+      ],
       "mods": [],
       "pub_fns": 21,
       "pub_structs": [
@@ -1169,7 +1201,7 @@
       "tests": 13
     },
     "mcp/transport.rs": {
-      "lines": 300,
+      "lines": 287,
       "deps": [],
       "mods": [],
       "pub_fns": 7,
@@ -1226,7 +1258,7 @@
       "tests": 4
     },
     "plugin/types.rs": {
-      "lines": 222,
+      "lines": 213,
       "deps": [],
       "mods": [],
       "pub_fns": 2,
@@ -1354,47 +1386,40 @@
       "tests": 19
     },
     "tools/builtin.rs": {
-      "lines": 5497,
+      "lines": 35,
+      "deps": [],
+      "mods": [
+        "tests"
+      ],
+      "pub_fns": 0,
+      "pub_structs": [],
+      "pub_traits": [],
+      "tests": 0
+    },
+    "tools/builtin_tests.rs": {
+      "lines": 1657,
       "deps": [
-        "api",
         "core",
-        "knowledge",
-        "mcp",
         "tools"
       ],
       "mods": [],
-      "pub_fns": 25,
+      "pub_fns": 0,
+      "pub_structs": [],
+      "pub_traits": [],
+      "tests": 64
+    },
+    "tools/delegate.rs": {
+      "lines": 59,
+      "deps": [
+        "tools"
+      ],
+      "mods": [],
+      "pub_fns": 0,
       "pub_structs": [
-        "ReadFile",
-        "SearchContent",
-        "ReadPdf",
-        "Glob",
-        "WriteFile",
-        "RunCommand",
-        "GetCurrentTime",
-        "WebSearch",
-        "WebFetch",
-        "DelegateTask",
-        "RunSkill",
-        "SkillList",
-        "SkillSearch",
-        "SkillCreate",
-        "SkillPatch",
-        "Memory",
-        "SkillManage",
-        "KbCreate",
-        "KbAppend",
-        "KbGraph",
-        "KbLearn",
-        "KbQuiz",
-        "KbStatsTool",
-        "KbList",
-        "KbReset",
-        "RunPlugin",
-        "McpConnectReport"
+        "DelegateTask"
       ],
       "pub_traits": [],
-      "tests": 62
+      "tests": 0
     },
     "tools/dispatcher.rs": {
       "lines": 914,
@@ -1410,6 +1435,37 @@
       "pub_traits": [],
       "tests": 17
     },
+    "tools/exec.rs": {
+      "lines": 188,
+      "deps": [
+        "tools"
+      ],
+      "mods": [],
+      "pub_fns": 1,
+      "pub_structs": [
+        "RunCommand",
+        "GetCurrentTime"
+      ],
+      "pub_traits": [],
+      "tests": 0
+    },
+    "tools/fs.rs": {
+      "lines": 590,
+      "deps": [
+        "tools"
+      ],
+      "mods": [],
+      "pub_fns": 1,
+      "pub_structs": [
+        "ReadFile",
+        "SearchContent",
+        "ReadPdf",
+        "Glob",
+        "WriteFile"
+      ],
+      "pub_traits": [],
+      "tests": 0
+    },
     "tools/hooks.rs": {
       "lines": 170,
       "deps": [],
@@ -1421,8 +1477,29 @@
       "pub_traits": [],
       "tests": 4
     },
+    "tools/kb.rs": {
+      "lines": 587,
+      "deps": [
+        "knowledge",
+        "tools"
+      ],
+      "mods": [],
+      "pub_fns": 3,
+      "pub_structs": [
+        "KbCreate",
+        "KbAppend",
+        "KbGraph",
+        "KbLearn",
+        "KbQuiz",
+        "KbStatsTool",
+        "KbList",
+        "KbReset"
+      ],
+      "pub_traits": [],
+      "tests": 0
+    },
     "tools/liteparse.rs": {
-      "lines": 720,
+      "lines": 849,
       "deps": [
         "core",
         "tools"
@@ -1435,10 +1512,23 @@
         "CheckDocumentComplexity"
       ],
       "pub_traits": [],
-      "tests": 10
+      "tests": 12
+    },
+    "tools/memory.rs": {
+      "lines": 279,
+      "deps": [
+        "tools"
+      ],
+      "mods": [],
+      "pub_fns": 3,
+      "pub_structs": [
+        "Memory"
+      ],
+      "pub_traits": [],
+      "tests": 0
     },
     "tools/mod.rs": {
-      "lines": 291,
+      "lines": 308,
       "deps": [],
       "mods": [
         "bcp_tools",
@@ -1451,7 +1541,18 @@
         "liteparse",
         "office",
         "registry",
-        "search"
+        "search",
+        "delegate",
+        "exec",
+        "fs",
+        "kb",
+        "memory",
+        "registry_ext",
+        "run_plugin",
+        "security",
+        "skill_tools",
+        "web",
+        "workspace"
       ],
       "pub_fns": 3,
       "pub_structs": [
@@ -1461,7 +1562,7 @@
       "tests": 5
     },
     "tools/office/excel.rs": {
-      "lines": 520,
+      "lines": 703,
       "deps": [
         "tools"
       ],
@@ -1472,7 +1573,7 @@
         "WriteExcel"
       ],
       "pub_traits": [],
-      "tests": 6
+      "tests": 11
     },
     "tools/office/mod.rs": {
       "lines": 170,
@@ -1490,7 +1591,7 @@
       "tests": 4
     },
     "tools/office/pptx.rs": {
-      "lines": 816,
+      "lines": 801,
       "deps": [
         "tools"
       ],
@@ -1504,7 +1605,7 @@
       "tests": 10
     },
     "tools/office/word.rs": {
-      "lines": 707,
+      "lines": 888,
       "deps": [
         "tools"
       ],
@@ -1515,11 +1616,13 @@
         "WriteDocx"
       ],
       "pub_traits": [],
-      "tests": 9
+      "tests": 14
     },
     "tools/registry.rs": {
-      "lines": 503,
-      "deps": [],
+      "lines": 490,
+      "deps": [
+        "core"
+      ],
       "mods": [],
       "pub_fns": 20,
       "pub_structs": [
@@ -1534,6 +1637,34 @@
         "Tool"
       ],
       "tests": 8
+    },
+    "tools/registry_ext.rs": {
+      "lines": 338,
+      "deps": [
+        "api",
+        "mcp",
+        "tools"
+      ],
+      "mods": [],
+      "pub_fns": 9,
+      "pub_structs": [
+        "McpConnectReport"
+      ],
+      "pub_traits": [],
+      "tests": 0
+    },
+    "tools/run_plugin.rs": {
+      "lines": 93,
+      "deps": [
+        "tools"
+      ],
+      "mods": [],
+      "pub_fns": 0,
+      "pub_structs": [
+        "RunPlugin"
+      ],
+      "pub_traits": [],
+      "tests": 0
     },
     "tools/search/baidu.rs": {
       "lines": 205,
@@ -1575,7 +1706,7 @@
       "tests": 0
     },
     "tools/search/mod.rs": {
-      "lines": 353,
+      "lines": 346,
       "deps": [],
       "mods": [
         "baidu",
@@ -1622,9 +1753,38 @@
       "pub_traits": [],
       "tests": 0
     },
-    "tools/wasm_host_functions.rs": {
-      "lines": 479,
+    "tools/security.rs": {
+      "lines": 615,
       "deps": [],
+      "mods": [],
+      "pub_fns": 0,
+      "pub_structs": [],
+      "pub_traits": [],
+      "tests": 0
+    },
+    "tools/skill_tools.rs": {
+      "lines": 436,
+      "deps": [
+        "tools"
+      ],
+      "mods": [],
+      "pub_fns": 2,
+      "pub_structs": [
+        "RunSkill",
+        "SkillList",
+        "SkillSearch",
+        "SkillCreate",
+        "SkillPatch",
+        "SkillManage"
+      ],
+      "pub_traits": [],
+      "tests": 0
+    },
+    "tools/wasm_host_functions.rs": {
+      "lines": 481,
+      "deps": [
+        "core"
+      ],
       "mods": [],
       "pub_fns": 5,
       "pub_structs": [
@@ -1646,6 +1806,29 @@
       ],
       "pub_traits": [],
       "tests": 3
+    },
+    "tools/web.rs": {
+      "lines": 643,
+      "deps": [
+        "tools"
+      ],
+      "mods": [],
+      "pub_fns": 1,
+      "pub_structs": [
+        "WebSearch",
+        "WebFetch"
+      ],
+      "pub_traits": [],
+      "tests": 0
+    },
+    "tools/workspace.rs": {
+      "lines": 195,
+      "deps": [],
+      "mods": [],
+      "pub_fns": 5,
+      "pub_structs": [],
+      "pub_traits": [],
+      "tests": 0
     },
     "tui/channel.rs": {
       "lines": 98,
@@ -1674,6 +1857,18 @@
       "pub_traits": [],
       "tests": 8
     },
+    "tui/commands.rs": {
+      "lines": 1260,
+      "deps": [
+        "channel",
+        "knowledge"
+      ],
+      "mods": [],
+      "pub_fns": 0,
+      "pub_structs": [],
+      "pub_traits": [],
+      "tests": 0
+    },
     "tui/composer.rs": {
       "lines": 682,
       "deps": [
@@ -1687,6 +1882,29 @@
       "pub_traits": [],
       "tests": 20
     },
+    "tui/events.rs": {
+      "lines": 291,
+      "deps": [
+        "api"
+      ],
+      "mods": [],
+      "pub_fns": 0,
+      "pub_structs": [],
+      "pub_traits": [],
+      "tests": 0
+    },
+    "tui/input.rs": {
+      "lines": 710,
+      "deps": [
+        "channel",
+        "core"
+      ],
+      "mods": [],
+      "pub_fns": 0,
+      "pub_structs": [],
+      "pub_traits": [],
+      "tests": 0
+    },
     "tui/markdown.rs": {
       "lines": 771,
       "deps": [
@@ -1699,37 +1917,50 @@
       "tests": 17
     },
     "tui/mod.rs": {
-      "lines": 5414,
+      "lines": 834,
       "deps": [
         "agent",
         "api",
         "channel",
         "core",
-        "knowledge",
         "tools",
         "tui"
       ],
       "mods": [
         "channel",
         "command_registry",
+        "commands",
         "composer",
+        "events",
+        "input",
         "markdown",
         "qrcode",
         "render_cache",
         "selection",
         "theme",
-        "transcript"
+        "transcript",
+        "types",
+        "views",
+        "mod_tests"
       ],
-      "pub_fns": 17,
+      "pub_fns": 13,
       "pub_structs": [
-        "AppCommand",
-        "Role",
-        "Message",
-        "Stats",
         "App",
         "InputMode",
         "SelectionKind"
       ],
+      "pub_traits": [],
+      "tests": 0
+    },
+    "tui/mod_tests.rs": {
+      "lines": 1544,
+      "deps": [
+        "api",
+        "tools"
+      ],
+      "mods": [],
+      "pub_fns": 0,
+      "pub_structs": [],
       "pub_traits": [],
       "tests": 82
     },
@@ -1795,6 +2026,31 @@
       "pub_structs": [
         "TranscriptPopup"
       ],
+      "pub_traits": [],
+      "tests": 0
+    },
+    "tui/types.rs": {
+      "lines": 156,
+      "deps": [
+        "api"
+      ],
+      "mods": [],
+      "pub_fns": 4,
+      "pub_structs": [
+        "AppCommand",
+        "Role",
+        "Message",
+        "Stats"
+      ],
+      "pub_traits": [],
+      "tests": 0
+    },
+    "tui/views.rs": {
+      "lines": 700,
+      "deps": [],
+      "mods": [],
+      "pub_fns": 0,
+      "pub_structs": [],
       "pub_traits": [],
       "tests": 0
     }

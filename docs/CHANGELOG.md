@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### 合并
+- **三线合并（2026-12-28）**：`sophisticated-marlin`（审批分级 / hooks / Secrets / 记忆改造 / TUI 排队+审批弹窗+Side Chat / S1 注入修复）先后合并 `master`（Office 与截图写入原子替换）与 `minimum-beetle`（builtin/tui 拆分、毒锁恢复、thiserror、依赖收敛），均为 merge commit、未改写历史。冲突 10 个：合并 master 时 7 个文档计数（AGENTS / CLAUDE / FEATURES / README / architecture / codegraph.{md,json}，取本线数值后统一重算）+ 合并 minimum-beetle 时 `README.md`（两线未发布亮点并列）与 `tools/builtin.rs`、`tui/mod.rs`（以拆分结构为准，本线逻辑逐块移植进 11 个工具域模块 / 6 个 TUI 域模块）。合并后 `cargo test` 760 passed / 3 ignored（本线 750 + master 10；minimum-beetle 为纯重构、测试数不变），`cargo build --all-targets` 零警告；`docs/codegraph.{md,json}` 重新生成（118 文件 / 61,225 行）。
+
 ### 重构
 - **工程重构专项（2026-12-27，五连，纯机械零行为变化）**：来自全库质量分析的改进清单，每项独立 commit，均验证 `cargo test` 696 passed / 3 ignored 与基线逐字一致、`cargo build --all-targets` 零警告：
   - `refactor(tools) a659082` — `tools/builtin.rs`（5461 行）拆为 11 个域模块（security / workspace / fs / exec / web / delegate / skill_tools / memory / kb / run_plugin / registry_ext）+ 35 行 re-export shim，1582 行测试整块搬至 `builtin_tests.rs`；mod 声明置于 `tools/mod.rs`（Rust 文件模块解析限制），对外 API 不变（`pub use builtin::*` 保留）；方法体逐行保真校验。
