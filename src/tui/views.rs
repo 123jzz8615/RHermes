@@ -80,13 +80,14 @@ impl App {
         theme: &Theme,
         pending: &PendingApproval,
     ) {
-        let width = anchor.width.min(64);
+        // M2：弹窗加宽 + 摘要按显示宽度自动换行（两行），让长命令能看全，
+        // 而不是被压成一行 60 列截断。
+        let width = anchor.width.min(100);
         if width < 20 || anchor.y < 5 {
             // 极端小窗口：放不下就不画（键盘仍可用：y/a/n 已绑定）
             return;
         }
-        let inner_w = width.saturating_sub(2) as usize;
-        let height = 5u16; // 上边框 + 3 行内容 + 下边框
+        let height = 6u16; // 上边框 + 工具行 + 2 行摘要 + 键位行 + 下边框
         let x = anchor.x + anchor.width.saturating_sub(width) / 2;
         let y = anchor.y.saturating_sub(height);
         let area = Rect {
@@ -114,9 +115,9 @@ impl App {
             return;
         }
 
-        // 摘要压平换行并按显示宽度截断（CJK 双宽）
+        // 摘要压平换行；换行交给 Paragraph::wrap（CJK 宽度由 ratatui 处理），
+        // 超出两行的部分仍会被裁掉，但 100 列 × 2 行足以展示 240 字摘要的大半。
         let flat = pending.summary.replace(['\r', '\n'], " ");
-        let summary = super::fit_display_width(&flat, inner_w);
         let lines = vec![
             Line::from(vec![
                 Span::styled("工具 ", Style::default().fg(theme.c.dim)),
@@ -129,14 +130,14 @@ impl App {
             ]),
             Line::from(vec![
                 Span::styled("内容 ", Style::default().fg(theme.c.dim)),
-                Span::styled(summary, Style::default().fg(theme.c.fg)),
+                Span::styled(flat, Style::default().fg(theme.c.fg)),
             ]),
             Line::from(Span::styled(
-                " y 允许一次 · a 本次会话始终允许 · n 拒绝 ",
+                " y 允许一次 · a 本次会话始终允许（run_command 仅这一条命令）· n 拒绝 ",
                 Style::default().fg(theme.c.dim),
             )),
         ];
-        frame.render_widget(Paragraph::new(lines), inner);
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
     }
 
     /// P4 底部快捷键 + Context 余量提示。

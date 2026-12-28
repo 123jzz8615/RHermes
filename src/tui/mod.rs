@@ -153,6 +153,8 @@ pub struct App {
     queued_inputs: std::collections::VecDeque<String>,
     /// Approval Gate：待处理的工具审批弹窗（Some 时 input_mode 应为 Approval）
     pending_approval: Option<PendingApproval>,
+    /// 进入审批弹窗前的输入模式（Modal 叠加：审批结束后恢复到它，如 Transcript）
+    mode_before_approval: Option<InputMode>,
     /// 通道入站消息发送端（当通过 Channel 驱动时设置）
     channel_inbound_tx: Option<tokio::sync::mpsc::UnboundedSender<InboundMessage>>,
     /// 外部通道入站消息接收端（仅用于显示通知，实际处理由后台 SessionRouter 完成）
@@ -214,26 +216,6 @@ pub(crate) struct PendingApproval {
     summary: String,
     /// 回包通道（用户按键后回传决定；None = 已处理）
     respond: Option<tokio::sync::oneshot::Sender<crate::tools::approval::ApprovalDecision>>,
-}
-
-/// 按终端显示宽度截断文本（CJK 双宽），超长时以 `…` 结尾
-fn fit_display_width(s: &str, max: usize) -> String {
-    use unicode_width::UnicodeWidthChar;
-    if max == 0 {
-        return String::new();
-    }
-    let mut out = String::new();
-    let mut w = 0usize;
-    for ch in s.chars() {
-        let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if w + cw > max.saturating_sub(1) {
-            out.push('…');
-            return out;
-        }
-        out.push(ch);
-        w += cw;
-    }
-    out
 }
 
 /// 选择弹窗的业务语义：同一套 UI，确认/取消的收尾动作不同
@@ -340,6 +322,7 @@ impl App {
             user_scrolled: false,
             queued_inputs: std::collections::VecDeque::new(),
             pending_approval: None,
+            mode_before_approval: None,
             channel_inbound_tx: None,
             inbound_rx: None,
             thinking_buffer: String::new(),

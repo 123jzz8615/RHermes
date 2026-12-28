@@ -46,6 +46,18 @@ allowed_groups = []       # 群 openid 白名单（空=全部允许）
 allow_private_chat = true # 允许 C2C 私聊
 # sandbox = false         # 沙箱环境（调试用）
 
+# ── 记忆与笔记 ──
+[memory]
+# MEMORY.md 最大字符数（超出后自动删除最旧条目）
+max_memory_md_chars = 2200
+# USER.md 最大字符数
+max_user_md_chars = 1375
+# 是否启用用户画像文件（USER.md）
+user_profile_enabled = true
+# 是否启用每轮记忆蒸馏（每轮额外一次 LLM 调用；关掉后普通对话不再自动写记忆，
+# memory 工具 / /note 不受影响）
+distill_enabled = true
+
 # ── 审批分级（Approval Gate）──
 [approval]
 # 策略：legacy=不启用闸门（默认，行为同改造前）· ask=危险档询问 · auto=放行 · deny=拒绝

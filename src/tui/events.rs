@@ -86,7 +86,10 @@ impl App {
                     summary,
                     respond,
                 } => {
-                    // Approval Gate：弹窗接管输入；y 允许一次 · a 本次会话始终允许 · n/Esc 拒绝
+                    // Approval Gate：弹窗接管输入；y 允许一次 · a 本次会话始终允许 · n/Esc 拒绝。
+                    // M7：记录进入前的模式（可能是 Transcript 模态），审批结束后恢复，
+                    // 否则 Transcript 弹窗会永久失去按键控制。
+                    self.mode_before_approval = Some(self.input_mode);
                     self.pending_approval = Some(PendingApproval {
                         tool,
                         tier,

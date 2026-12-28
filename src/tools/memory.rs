@@ -26,21 +26,30 @@ pub fn memory_atomic_write(path: &std::path::Path, content: &str) -> Result<(), 
     Ok(())
 }
 
-/// § 分隔截断：超出 max_chars 时删除最旧条目
+/// 记忆文件写入串行化：read-modify-write 期间加锁，避免并发 add/replace 互相覆盖（L4）
+static MEMORY_FILE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 按**字符**计数的 § 分隔截断：超出 max_chars 时删除最旧条目
+///
+/// 原实现用 `String::len()`（字节数）与配置里的「字符数」比较，中文条目会被
+/// 提前近 3 倍截断（L4 修正）。截断只按整条 § 边界，不会切坏 UTF-8。
 pub fn memory_truncate_by_section(content: &str, max_chars: usize) -> String {
-    if content.len() <= max_chars {
+    if content.chars().count() <= max_chars {
         return content.to_string();
     }
     let parts: Vec<&str> = content.split('§').collect();
     let mut kept = String::new();
+    let mut kept_chars = 0usize;
     for part in parts {
         let test = if kept.is_empty() {
             part.to_string()
         } else {
             format!("§{}", part)
         };
-        if kept.len() + test.len() <= max_chars {
+        let n = test.chars().count();
+        if kept_chars + n <= max_chars {
             kept.push_str(&test);
+            kept_chars += n;
         }
     }
     kept
@@ -126,6 +135,13 @@ impl Tool for Memory {
         let scope = crate::core::current_scope()
             .map(|s| s.memory_scope.clone())
             .unwrap_or_else(|| crate::agent::TUI_SCOPE.to_string());
+        // M6：隐身会话（/incognito）一律不写记忆文件；读取仍允许（用户自己要看可以）
+        let incognito = crate::core::current_scope().is_some_and(|s| s.incognito);
+        if incognito && action != "read" {
+            return Err(ToolError::ExecutionFailed(
+                "🔏 当前会话处于隐身模式（/incognito）：不写入任何记忆。先关闭隐身模式再试。".into(),
+            ));
+        }
         let (user_md_path, memory_md_path) =
             crate::agent::resolve_memory_files(&memories_dir, &scope);
         if let Some(dir) = user_md_path.parent() {
@@ -179,6 +195,10 @@ impl Tool for Memory {
                     }
                 }
 
+                // L4：read-modify-write 期间持写锁（并发 add 否则会互相覆盖丢条目）
+                let _guard = MEMORY_FILE_WRITE_LOCK
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 let mut current = Self::read_all(&file_path);
 
                 // 查重：完全相同的条目不重复写入
@@ -209,6 +229,9 @@ impl Tool for Memory {
                     ));
                 }
 
+                let _guard = MEMORY_FILE_WRITE_LOCK
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 let current = Self::read_all(&file_path);
                 if !current.contains(&old_text) {
                     return Ok(format!(
@@ -231,6 +254,9 @@ impl Tool for Memory {
                     ));
                 }
 
+                let _guard = MEMORY_FILE_WRITE_LOCK
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 let current = Self::read_all(&file_path);
                 if !current.contains(&old_text) {
                     return Ok(format!("❌ 未找到包含「{old_text}」的条目"));
@@ -272,7 +298,8 @@ impl Tool for Memory {
                         "📄 {} 共 {} 条记录（{}/{} 字符）\n{}",
                         file_name,
                         entry_count,
-                        current.len(),
+                        // L4：口径是「字符数」，不能用字节长度（中文会虚高 3 倍）
+                        current.chars().count(),
                         max_chars,
                         current.trim()
                     ))

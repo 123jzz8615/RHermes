@@ -154,12 +154,80 @@ pub(crate) fn command_allowed_by_whitelist(command: &str, allowed: &[String]) ->
         .any(|prefix| name == prefix.as_str() || first_word == prefix.as_str())
 }
 
+/// 展开 token 里的 `~` / `$VAR` / `${VAR}` / `%VAR%`（只展开**已存在**的环境变量）
+///
+/// 返回 `None` = 含无法展开的变量（未知变量 / 空的 `%` 对）——此时沿用旧行为跳过该 token。
+/// `~` 只在 token 开头展开（HOME 优先，其次 USERPROFILE）。
+pub(crate) fn expand_command_token(token: &str) -> Option<String> {
+    let mut out = String::with_capacity(token.len());
+    let mut chars = token.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '~' if out.is_empty() => {
+                let home = std::env::var("HOME")
+                    .or_else(|_| std::env::var("USERPROFILE"))
+                    .ok()?;
+                out.push_str(&home);
+            }
+            '%' => {
+                let mut name = String::new();
+                let mut closed = false;
+                for c2 in chars.by_ref() {
+                    if c2 == '%' {
+                        closed = true;
+                        break;
+                    }
+                    name.push(c2);
+                }
+                if !closed || name.is_empty() {
+                    return None;
+                }
+                out.push_str(&std::env::var(&name).ok()?);
+            }
+            '$' => {
+                let mut name = String::new();
+                if matches!(chars.peek(), Some('{')) {
+                    chars.next();
+                    let mut closed = false;
+                    for c2 in chars.by_ref() {
+                        if c2 == '}' {
+                            closed = true;
+                            break;
+                        }
+                        name.push(c2);
+                    }
+                    if !closed {
+                        return None;
+                    }
+                } else {
+                    while let Some(&c2) = chars.peek() {
+                        if c2.is_ascii_alphanumeric() || c2 == '_' {
+                            name.push(c2);
+                            chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                if name.is_empty() {
+                    return None;
+                }
+                out.push_str(&std::env::var(&name).ok()?);
+            }
+            other => out.push(other),
+        }
+    }
+    Some(out)
+}
+
 /// 检测命令是否引用了实际存在的受保护文件（配置/密钥）
 ///
-/// 三重过滤，避免误报：
+/// 过滤与判定：
 /// 1. token 必须是**路径形式**（含 `/` 或 `\`）—— `echo .env` 这类纯字面量不算；
-/// 2. 含通配符/变量（`*`、`?`、`$`、`%`）的 token 跳过 —— `ls *.env`、`cat $FILE` 不算；
-/// 3. 归一化后必须**确实存在**，才判定为读取密钥文件。
+/// 2. 含通配符（`*`、`?`、`[`、`]`）或 `=` 的 token 跳过；
+/// 3. `~` / `$VAR` / `${VAR}` / `%VAR%` 先展开再判（M8：此前含这些字符的 token
+///    直接跳过，导致 `cat $HOME/.env`、`cat %USERPROFILE%\\.env` 绕过检查）；
+/// 4. 归一化后必须**确实存在**，才判定为读取密钥文件。
 pub(crate) fn command_reads_protected_file(command: &str) -> Option<String> {
     let bases: Vec<std::path::PathBuf> = {
         let mut v = Vec::new();
@@ -175,11 +243,21 @@ pub(crate) fn command_reads_protected_file(command: &str) -> Option<String> {
     for token in command.split(|c: char| {
         c.is_whitespace() || matches!(c, '\'' | '"' | '|' | '&' | ';' | '<' | '>' | '(' | ')')
     }) {
-        let token = token.trim();
-        if token.is_empty()
-            || token.contains(['*', '?', '[', ']', '$', '%', '='])
-            || (!token.contains('/') && !token.contains('\\'))
-        {
+        let raw = token.trim();
+        if raw.is_empty() || raw.contains(['*', '?', '[', ']', '=']) {
+            continue;
+        }
+        // M8：变量/家目录写法先展开；展开失败（未知变量）沿用旧行为跳过
+        let expanded = if raw.contains(['$', '%']) || raw.starts_with('~') {
+            match expand_command_token(raw) {
+                Some(t) => t,
+                None => continue,
+            }
+        } else {
+            raw.to_string()
+        };
+        let token = expanded.as_str();
+        if !token.contains('/') && !token.contains('\\') {
             continue;
         }
         if !is_protected_path(token) {
@@ -188,12 +266,12 @@ pub(crate) fn command_reads_protected_file(command: &str) -> Option<String> {
         let path = std::path::Path::new(token);
         if path.is_absolute() {
             if path.is_file() {
-                return Some(token.to_string());
+                return Some(raw.to_string());
             }
             continue;
         }
         if bases.iter().any(|base| base.join(path).is_file()) {
-            return Some(token.to_string());
+            return Some(raw.to_string());
         }
     }
     None

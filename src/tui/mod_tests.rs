@@ -691,6 +691,106 @@ fn test_running_submit_queues_and_drains_on_done() {
     assert!(rx.try_recv().is_err());
 }
 
+/// L5 + M7：审批弹窗叠加在 Transcript 之上，按键回包后模态要回到 Transcript，
+/// 而不是丢掉弹窗的按键控制
+#[test]
+fn test_approval_request_over_transcript_restores_mode() {
+    let (ev_tx, ev_rx) = tokio::sync::mpsc::unbounded_channel::<ApiEvent>();
+    let (mut app, _rx) = test_router_app();
+    app.event_rx = ev_rx;
+
+    // 打开完整记录弹窗（模态 Transcript）
+    app.open_transcript();
+    assert_eq!(app.input_mode, InputMode::Transcript);
+
+    // 审批请求到达：弹窗接管
+    let (respond, mut resp_rx) = tokio::sync::oneshot::channel();
+    ev_tx
+        .send(ApiEvent::ApprovalRequest {
+            tool: "run_command".into(),
+            tier: crate::tools::approval::RiskTier::Exec,
+            summary: "cargo test".into(),
+            respond,
+        })
+        .unwrap();
+    app.handle_api_events();
+    assert_eq!(app.input_mode, InputMode::Approval);
+    assert!(app.pending_approval.is_some());
+    assert!(app.transcript.is_some(), "Transcript 弹窗应仍保留（只是被压住）");
+
+    // 按 y：允许一次并回包；模态回到 Transcript
+    app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    assert_eq!(
+        resp_rx.try_recv().unwrap(),
+        crate::tools::approval::ApprovalDecision::AllowOnce
+    );
+    assert!(app.pending_approval.is_none());
+    assert_eq!(app.input_mode, InputMode::Transcript, "审批后应回到 Transcript");
+
+    // Transcript 仍可按键（↑ 不 panic、Esc 能关）
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert!(app.transcript.is_none());
+}
+
+/// M7：Transcript 已关闭时审批结束应回 Normal（不进入「隐形 Transcript 模态」）
+#[test]
+fn test_approval_restore_falls_back_to_normal_when_popup_gone() {
+    let (ev_tx, ev_rx) = tokio::sync::mpsc::unbounded_channel::<ApiEvent>();
+    let (mut app, _rx) = test_router_app();
+    app.event_rx = ev_rx;
+    app.open_transcript();
+    let (respond, _resp_rx) = tokio::sync::oneshot::channel();
+    ev_tx
+        .send(ApiEvent::ApprovalRequest {
+            tool: "write_file".into(),
+            tier: crate::tools::approval::RiskTier::Write,
+            summary: "a.txt".into(),
+            respond,
+        })
+        .unwrap();
+    app.handle_api_events();
+    assert_eq!(app.input_mode, InputMode::Approval);
+
+    // 审批期间弹窗被外部关掉
+    app.transcript = None;
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.input_mode, InputMode::Normal);
+}
+
+/// M1：运行中本地即时命令（/help /version /clear …）立即执行、不入队；
+/// 写文件/会话类命令（/note、Router 命令）仍排队
+#[test]
+fn test_running_local_instant_command_not_queued() {
+    let (mut app, mut rx) = test_router_app();
+    app.composer.set_text("第一问");
+    submit(&mut app);
+    assert!(app.running);
+
+    // /version：本地即时命令 → 立刻出结果，不进队列
+    app.composer.set_text("/version");
+    submit(&mut app);
+    assert!(app.queued_inputs.is_empty(), "本地即时命令不应入队");
+    assert!(
+        app.messages.iter().any(|m| m.content.contains("RHermes v")),
+        "版本信息应立即上屏"
+    );
+
+    // /note：会写 MEMORY.md，运行中仍排队（避免与进行中的回合抢文件）
+    app.composer.set_text("/note 记一笔");
+    submit(&mut app);
+    assert_eq!(app.queued_inputs.len(), 1, "/note 运行中应入队");
+
+    // Router/普通输入仍入队
+    app.composer.set_text("/side 换个问法");
+    submit(&mut app);
+    assert_eq!(app.queued_inputs.len(), 2);
+
+    let _ = rx.try_recv();
+    assert!(rx.try_recv().is_err(), "排队内容本轮不外发");
+}
+
 /// Ctrl+C 取消本轮并清空排队消息（全停语义）
 #[test]
 fn test_cancel_clears_queued_inputs() {

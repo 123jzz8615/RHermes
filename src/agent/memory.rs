@@ -407,31 +407,33 @@ impl MemorySystem {
             return Ok(id);
         }
 
-        self.db
-            .execute(
-                "INSERT INTO memories (memory_type, content, tags, project, created_at, last_accessed, scope)
+        // M5：memories 与 FTS 索引双写必须原子 —— 中途失败会留下「有行、无索引」
+        // （检索永远搜不到）或半截状态。包一个事务，任一步失败整体回滚。
+        let tx = self.db.transaction().map_err(MemoryError::Execute)?;
+        tx.execute(
+            "INSERT INTO memories (memory_type, content, tags, project, created_at, last_accessed, scope)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    entry.memory_type.as_str(),
-                    entry.content,
-                    tags_str,
-                    entry.project,
-                    now,
-                    now,
-                    entry.scope,
-                ],
-            )
-            .map_err(MemoryError::Execute)?;
+            params![
+                entry.memory_type.as_str(),
+                entry.content,
+                tags_str,
+                entry.project,
+                now,
+                now,
+                entry.scope,
+            ],
+        )
+        .map_err(MemoryError::Execute)?;
 
-        let id = self.db.last_insert_rowid();
+        let id = tx.last_insert_rowid();
 
-        // 同步 FTS 索引
-        self.db
-            .execute(
-                "INSERT INTO memories_fts(rowid, content, tags) VALUES (?1, ?2, ?3)",
-                params![id, entry.content, tags_str],
-            )
-            .map_err(MemoryError::Execute)?;
+        // 同步 FTS 索引（同一事务）
+        tx.execute(
+            "INSERT INTO memories_fts(rowid, content, tags) VALUES (?1, ?2, ?3)",
+            params![id, entry.content, tags_str],
+        )
+        .map_err(MemoryError::Execute)?;
+        tx.commit().map_err(MemoryError::Execute)?;
 
         Ok(id)
     }
@@ -799,25 +801,25 @@ impl MemorySystem {
             return Ok(false);
         };
 
-        self.db
-            .execute(
-                "UPDATE memories SET content = ?1, last_accessed = ?2 WHERE id = ?3",
-                params![content, Utc::now().to_rfc3339(), id],
-            )
-            .map_err(MemoryError::Execute)?;
+        // M5：主表 UPDATE + FTS 删旧插新必须原子（否则索引与正文永久不一致）
+        let tx = self.db.transaction().map_err(MemoryError::Execute)?;
+        tx.execute(
+            "UPDATE memories SET content = ?1, last_accessed = ?2 WHERE id = ?3",
+            params![content, Utc::now().to_rfc3339(), id],
+        )
+        .map_err(MemoryError::Execute)?;
         // 删旧索引（'delete' 指令 + 旧列值）→ 插新索引
-        self.db
-            .execute(
-                "INSERT INTO memories_fts(memories_fts, rowid, content, tags) VALUES ('delete', ?1, ?2, ?3)",
-                params![id, old_content, tags],
-            )
-            .map_err(MemoryError::Execute)?;
-        self.db
-            .execute(
-                "INSERT INTO memories_fts(rowid, content, tags) VALUES (?1, ?2, ?3)",
-                params![id, content, tags],
-            )
-            .map_err(MemoryError::Execute)?;
+        tx.execute(
+            "INSERT INTO memories_fts(memories_fts, rowid, content, tags) VALUES ('delete', ?1, ?2, ?3)",
+            params![id, old_content, tags],
+        )
+        .map_err(MemoryError::Execute)?;
+        tx.execute(
+            "INSERT INTO memories_fts(rowid, content, tags) VALUES (?1, ?2, ?3)",
+            params![id, content, tags],
+        )
+        .map_err(MemoryError::Execute)?;
+        tx.commit().map_err(MemoryError::Execute)?;
         Ok(true)
     }
 
@@ -1047,13 +1049,17 @@ impl MemorySystem {
         session_id: &str,
         messages: &[crate::tui::Message],
     ) -> Result<(), MemoryError> {
-        // 先删除该 session 的旧数据
-        self.db
-            .execute(
-                "DELETE FROM session_messages WHERE session_id = ?1",
-                params![session_id],
-            )
+        // M4：DELETE + 逐条 INSERT 必须在同一事务里 —— 中途失败原本会留下「旧数据
+        // 已删、新数据只写了一半」的会话记录，--resume 时读到残缺上下文。
+        let tx = self
+            .db
+            .unchecked_transaction()
             .map_err(MemoryError::Execute)?;
+        tx.execute(
+            "DELETE FROM session_messages WHERE session_id = ?1",
+            params![session_id],
+        )
+        .map_err(MemoryError::Execute)?;
 
         let now = chrono::Utc::now().to_rfc3339();
         for (i, msg) in messages.iter().enumerate() {
@@ -1062,14 +1068,14 @@ impl MemorySystem {
                 crate::tui::Role::Assistant => "assistant",
                 crate::tui::Role::System => "system",
             };
-            self.db
-                .execute(
-                    "INSERT INTO session_messages (session_id, round, role, content, created_at)
+            tx.execute(
+                "INSERT INTO session_messages (session_id, round, role, content, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![session_id, i as u32, role_str, msg.content, now],
-                )
-                .map_err(MemoryError::Execute)?;
+                params![session_id, i as u32, role_str, msg.content, now],
+            )
+            .map_err(MemoryError::Execute)?;
         }
+        tx.commit().map_err(MemoryError::Execute)?;
         Ok(())
     }
 

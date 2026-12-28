@@ -98,6 +98,13 @@ pub fn upsert_secret(path: &Path, key: &str, value: &str) -> Result<bool, String
             "非法变量名「{key}」（只允许字母/数字/下划线，且不能以数字开头）"
         ));
     }
+    // L3：.env 是逐行 `KEY=VALUE` 格式，值里的换行会截断条目、破坏后续行的解析。
+    // 直接拒绝（而不是转义）：换行值在子进程环境里也没有通用表示。
+    if value.contains('\n') || value.contains('\r') {
+        return Err(format!(
+            "密钥「{key}」的值不能包含换行（.env 为逐行格式）；多行内容请用 base64 或拆成多个键"
+        ));
+    }
     let existing = std::fs::read_to_string(path).unwrap_or_default();
     let new_line = format!("{key}={}", format_value(value));
 
@@ -335,6 +342,25 @@ mod tests {
                 ("GITHUB_TOKEN".to_string(), "ghp_123".to_string()),
             ]
         );
+    }
+
+    /// L3：值含换行必须被拒绝（否则 .env 条目被截断，后续行错位）
+    #[test]
+    fn test_upsert_rejects_multiline_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_path = dir.path().join(".env");
+        std::fs::write(&env_path, "KEEP=1\n").unwrap();
+
+        let err = upsert_secret(&env_path, "MULTI", "line1\nline2").unwrap_err();
+        assert!(err.contains("换行"), "错误信息应说明换行: {err}");
+        let err = upsert_secret(&env_path, "MULTI", "a\r\nb").unwrap_err();
+        assert!(err.contains("换行"), "{err}");
+
+        // .env 未被破坏，也没登记到名单
+        assert_eq!(std::fs::read_to_string(&env_path).unwrap(), "KEEP=1\n");
+        assert!(!load_keys_registry(&dir.path().join("secrets.keys")).contains("MULTI"));
+        // 含空格的单行值仍允许（会加引号）
+        assert!(upsert_secret(&env_path, "OK", "a b").is_ok());
     }
 
     #[test]

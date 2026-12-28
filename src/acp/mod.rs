@@ -83,6 +83,10 @@ struct AppContext {
     transport: Arc<dyn crate::provider::Transport>,
     session_config: SessionConfig,
     session_debug: Option<Arc<Mutex<crate::debug::SessionDebug>>>,
+    /// 文件型记忆根目录（`data_root/memories`）——按 `acp` 作用域注入系统提示词
+    memories_dir: std::path::PathBuf,
+    /// 生命周期钩子配置（与 TUI/Gateway 一致：ACP 会话也跑 pre/post hook）
+    hooks: crate::core::HooksConfig,
     sessions: Mutex<HashMap<String, Arc<AcpSession>>>,
     /// 连接关闭（stdin EOF）广播：prompt worker 收到后立即中止本轮，保证快速排空退出
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
@@ -217,6 +221,8 @@ async fn bootstrap(shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Result<Ap
         transport,
         session_config: SessionConfig::from_config(&config),
         session_debug,
+        memories_dir: path_mgr.data_root().join("memories"),
+        hooks: config.hooks.clone(),
         sessions: Mutex::new(HashMap::new()),
         shutdown_rx,
     })
@@ -336,7 +342,9 @@ async fn build_and_register_session(
     // S1: 客户端下发的 mcpServers 接入（stdio 必做；http/sse warn+跳过，
     // 单个 server 失败/超时不阻断建会话；空数组时行为与现状完全一致）
     let (registry, session_mcp) = attach_mcp_servers(mcp_servers, registry).await;
-    let dispatcher = Some(ToolDispatcher::new(registry));
+    // L6：ACP 也接生命周期钩子（此前 TUI/Gateway 都接了，ACP 漏了 → 编辑器里的
+    // 工具调用不触发用户配置的 pre/post hook）
+    let dispatcher = Some(ToolDispatcher::new(registry).with_hooks(ctx.hooks.clone()));
     let mut agent = AgentSession::new(
         sid.clone(),
         ctx.system_prompt.clone(),
@@ -358,6 +366,13 @@ async fn build_and_register_session(
         "## 当前环境\n工作目录: {}\n（ACP 模式：客户端为编辑器/IDE，工具操作以该目录为工作区）",
         cwd.display()
     ));
+    // L6：文件型记忆（USER.md / MEMORY.md）按 `acp` 作用域注入（S2 遗留；
+    // memory 工具在 ACP 下写的就是 scopes/acp，之前没人把它读进提示词）
+    let mem_section =
+        crate::agent::memory_md_section(&ctx.memories_dir, "acp");
+    if !mem_section.is_empty() {
+        agent.append_volatile(&mem_section);
+    }
     // 会话级 MCP 工具的模型可见性桥接：LLM 请求的 tools 清单来自进程级注册表
     // （agent/session.rs select_tools → GLOBAL_REGISTRY），会话下发的 MCP 工具
     // 以易失注记列出名称与描述——与系统提示词枚举工具的方式一致

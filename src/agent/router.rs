@@ -542,7 +542,8 @@ impl SessionRouter {
 
         // 渠道会话消息落盘（session_messages 表）：此前只有 TUI 存。
         // TUI 自己有保存路径（用 TUI 的 session_id），这里只为非 tui 渠道写（session key 作 id）。
-        if inbound.channel != "tui" {
+        // M6：隐身会话不落盘 —— /incognito 承诺「不留痕」，这里的持久化必须一起跳过。
+        if inbound.channel != "tui" && !session.is_incognito() {
             if let Some(mem) = self.memory.clone() {
                 let ctx = session.context_handle();
                 let msgs: Vec<crate::tui::Message> = match ctx.lock() {
@@ -1654,6 +1655,7 @@ mod tests {
             nudge_ratio: 0.6,
             hard_ratio: 0.9,
             approval: Default::default(),
+            distill_enabled: true,
         }
     }
 
@@ -1672,6 +1674,50 @@ mod tests {
             None,
             std::path::PathBuf::from("Z:\\__rhermes_no_such_config__.toml"),
         )
+    }
+
+    /// M6：隐身会话不落盘会话消息（/incognito 的「不留痕」必须覆盖持久化）
+    #[tokio::test]
+    async fn test_incognito_skips_session_message_persist() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ms = MemorySystem::open(&tmp.path().join("m.db")).unwrap();
+        let mem = Arc::new(Mutex::new(ms));
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let mut router = SessionRouter::new(
+            None,
+            Some(Arc::clone(&mem)),
+            None,
+            Arc::new(SpyTransport(captured)),
+            Arc::new(ChannelManager::new()),
+            &spy_session_config(),
+            "test prompt".into(),
+            None,
+            std::path::PathBuf::from("Z:\\__rhermes_no_such_config__.toml"),
+        );
+
+        router
+            .dispatch(InboundMessage::new("test", "u1", "第一句话"))
+            .await;
+        {
+            let m = mem.lock().unwrap();
+            let before = m.load_session_messages("test:u1").unwrap();
+            assert!(!before.is_empty(), "正常会话应落盘");
+        }
+
+        router
+            .dispatch(InboundMessage::new("test", "u1", "/incognito"))
+            .await;
+        router
+            .dispatch(InboundMessage::new("test", "u1", "隐身里的第二句话"))
+            .await;
+        let m = mem.lock().unwrap();
+        let after = m.load_session_messages("test:u1").unwrap();
+        assert!(
+            !after
+                .iter()
+                .any(|msg| msg.content.contains("隐身里的第二句话")),
+            "隐身期间的消息不应落盘: {after:?}"
+        );
     }
 
     /// S4：一个会话的回合签出执行中，其它会话的入站不被阻塞
@@ -1839,6 +1885,7 @@ mod tests {
             nudge_ratio: 0.6,
             hard_ratio: 0.9,
             approval: Default::default(),
+            distill_enabled: true,
         };
 
         let mut router = SessionRouter::new(

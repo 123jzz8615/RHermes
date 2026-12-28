@@ -36,6 +36,8 @@ pub struct SessionScope {
     /// 记忆作用域（`channel:chat_id` / `tui:local` / `acp`）。
     /// 文件型记忆（USER.md / MEMORY.md）与 memory 工具按它隔离。
     pub memory_scope: String,
+    /// 隐身模式（`/incognito`）：本会话不召回、不写记忆；`memory` 工具据此拒绝写入
+    pub incognito: bool,
 }
 
 tokio::task_local! {
@@ -142,6 +144,7 @@ mod tests {
             approver: None,
             approval_gate_active: false,
             memory_scope: crate::agent::TUI_SCOPE.to_string(),
+            incognito: false,
         })
     }
 

@@ -802,6 +802,16 @@ pub struct MemoryConfig {
     /// 是否启用用户画像记忆文件（USER.md），默认开启
     #[serde(default = "default_user_profile_enabled")]
     pub user_profile_enabled: bool,
+    /// 是否启用每轮「蒸馏入库」（每轮一次额外 LLM 调用）；默认开启
+    ///
+    /// 蒸馏把本轮问答压成一句陈述句再写 SQLite；对成本敏感的场景可以关掉，
+    /// 关掉后普通对话不再自动写记忆（`memory` 工具、`/note` 不受影响）。
+    #[serde(default = "default_distill_enabled")]
+    pub distill_enabled: bool,
+}
+
+fn default_distill_enabled() -> bool {
+    true
 }
 
 fn default_user_profile_enabled() -> bool {
@@ -814,6 +824,7 @@ impl Default for MemoryConfig {
             max_memory_md_chars: default_memory_md_chars(),
             max_user_md_chars: default_user_md_chars(),
             user_profile_enabled: true,
+            distill_enabled: true,
         }
     }
 }
@@ -1590,8 +1601,13 @@ impl Config {
         ));
         s.push_str("# 是否启用用户画像文件（USER.md）\n");
         s.push_str(&format!(
-            "user_profile_enabled = {}\n\n",
+            "user_profile_enabled = {}\n",
             d.memory.user_profile_enabled
+        ));
+        s.push_str("# 是否启用每轮记忆蒸馏（额外一次 LLM 调用；关掉则不自动写记忆）\n");
+        s.push_str(&format!(
+            "distill_enabled = {}\n\n",
+            d.memory.distill_enabled
         ));
 
         // ── 调试配置 ──
@@ -2445,6 +2461,7 @@ mod tests {
                 max_memory_md_chars: 2200,
                 max_user_md_chars: 1375,
                 user_profile_enabled: false,
+                distill_enabled: true,
             },
             debug: DebugConfig {
                 enabled: false,
@@ -2764,6 +2781,27 @@ telegram = "deny"
         let parsed: Config = toml::from_str(&template).unwrap();
         assert_eq!(parsed.approval.mode, ApprovalMode::Legacy);
         assert_eq!(parsed.approval.timeout_secs, 120);
+    }
+
+    // ---- 记忆配置（M9：蒸馏开关）----
+
+    #[test]
+    fn test_memory_distill_enabled_default_and_parse() {
+        // 默认开启（保持既有行为）
+        assert!(Config::default().memory.distill_enabled);
+        // 可以关掉（对每轮额外 LLM 调用敏感的场景）
+        let parsed: Config =
+            toml::from_str("[memory]\ndistill_enabled = false\n").unwrap();
+        assert!(!parsed.memory.distill_enabled);
+        // 缺省字段（老配置）解析后仍为 true
+        let parsed: Config = toml::from_str("[memory]\nmax_memory_md_chars = 2200\n").unwrap();
+        assert!(parsed.memory.distill_enabled);
+
+        // 模板里带这一项且可解析回默认值
+        let template = Config::generate_annotated_template();
+        assert!(template.contains("distill_enabled = true"));
+        let parsed: Config = toml::from_str(&template).unwrap();
+        assert!(parsed.memory.distill_enabled);
     }
 
     // ---- 生命周期钩子配置（Hooks）----

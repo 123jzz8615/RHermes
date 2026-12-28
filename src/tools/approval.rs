@@ -171,9 +171,32 @@ pub struct ApprovalRequest {
     pub tier: RiskTier,
     /// 给用户看的一行摘要（命令原文 / 文件路径 / URL；兜底为参数 JSON 截断）
     pub summary: String,
+    /// 「本次会话始终允许」的记忆键
+    ///
+    /// 普通工具 = 工具名；`run_command` = 归一化后的完整命令（空白折叠），
+    /// 即「完全相同的那条命令」才放行——按工具名放行等于一次 `a` 放掉所有命令。
+    pub key: String,
 }
 
-/// 从工具参数里提取给用户看的摘要（截 120 字符）
+/// 摘要最大字符数（弹窗内按显示宽度再截一次，这里保 240 让命令基本看得全）
+pub const SUMMARY_MAX_CHARS: usize = 240;
+
+/// 「始终允许」的按键：普通工具按工具名；run_command 按归一化命令文本
+pub fn approval_key(tool: &str, args: &Value) -> String {
+    if tool == "run_command" {
+        let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
+        format!("run_command\u{1}{}", normalize_command(cmd))
+    } else {
+        tool.to_string()
+    }
+}
+
+/// 命令归一化：去首尾空白并折叠连续空白（同一命令不同排版视为同一条）
+fn normalize_command(cmd: &str) -> String {
+    cmd.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 从工具参数里提取给用户看的摘要（截 [`SUMMARY_MAX_CHARS`] 字符）
 pub fn summarize_args(tool: &str, args: &Value) -> String {
     // run_command / write_file 等优先展示最能说明意图的字段
     let keys: &[&str] = if tool == "run_command" {
@@ -187,10 +210,10 @@ pub fn summarize_args(tool: &str, args: &Value) -> String {
     };
     for key in keys {
         if let Some(s) = args.get(*key).and_then(|v| v.as_str()) {
-            return truncate_chars(s, 120);
+            return truncate_chars(s, SUMMARY_MAX_CHARS);
         }
     }
-    truncate_chars(&args.to_string(), 120)
+    truncate_chars(&args.to_string(), SUMMARY_MAX_CHARS)
 }
 
 /// 构造审批请求
@@ -199,6 +222,7 @@ pub fn build_request(tool: &str, tier: RiskTier, args: &Value) -> ApprovalReques
         tool: tool.to_string(),
         tier,
         summary: summarize_args(tool, args),
+        key: approval_key(tool, args),
     }
 }
 
@@ -252,35 +276,40 @@ impl TuiApprover {
         }
     }
 
-    fn is_allowed(&self, tool: &str) -> bool {
+    fn is_allowed(&self, key: &str) -> bool {
         self.allowed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains(tool)
+            .contains(key)
     }
 
-    fn remember_allowed(&self, tool: &str) {
+    fn remember_allowed(&self, key: &str) {
         self.allowed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(tool.to_string());
+            .insert(key.to_string());
     }
 }
 
 #[async_trait]
 impl Approver for TuiApprover {
     async fn approve(&self, req: ApprovalRequest) -> ApprovalDecision {
-        if self.is_allowed(&req.tool) {
+        if self.is_allowed(&req.key) {
             return ApprovalDecision::AllowOnce;
         }
         // 串行化：拿到锁后再查一次（等锁期间别的询问可能已记下 allow_always）
+        //
+        // L2 说明：`timeout_secs == 0`（配置为不超时）时这里会一直持有 `ask_lock`
+        // 等用户按键——这是有意的：TUI 只有一个审批弹窗位，允许并发询问会让
+        // pending_approval 互相覆盖。代价是并行批次里的后续 Ask 会排在这个询问后面；
+        // 用户按任意键 / Ctrl+C / 关闭界面（回包通道断开）即释放。
         let _guard = self.ask_lock.lock().await;
-        if self.is_allowed(&req.tool) {
+        if self.is_allowed(&req.key) {
             return ApprovalDecision::AllowOnce;
         }
 
         let (respond, rx) = tokio::sync::oneshot::channel();
-        let tool = req.tool.clone();
+        let key = req.key.clone();
         if self
             .event_tx
             .send(ApiEvent::ApprovalRequest {
@@ -309,7 +338,7 @@ impl Approver for TuiApprover {
         };
 
         if decision == ApprovalDecision::AllowAlways {
-            self.remember_allowed(&tool);
+            self.remember_allowed(&key);
         }
         decision
     }
@@ -417,11 +446,16 @@ mod tests {
         let v = serde_json::json!({"path": "src/main.rs", "content": "x".repeat(500)});
         assert_eq!(summarize_args("write_file", &v), "src/main.rs");
 
-        // 超长截断（按字符，不切坏 UTF-8）
+        // 超长截断（按字符，不切坏 UTF-8）；上限放宽到 240，长命令基本能看全
         let v = serde_json::json!({"command": "命".repeat(300)});
         let s = summarize_args("run_command", &v);
-        assert_eq!(s.chars().count(), 121);
+        assert_eq!(s.chars().count(), SUMMARY_MAX_CHARS + 1);
         assert!(s.ends_with('…'));
+        // M2：120 < 长度 ≤ 240 的命令不再被截断（此前用户看不到完整命令）
+        let long = "cargo run --release -- --flag-a --flag-b --flag-c";
+        assert!(long.chars().count() > 40);
+        let v = serde_json::json!({"command": format!("{long} {}", "x".repeat(180))});
+        assert!(summarize_args("run_command", &v).chars().count() > 120);
 
         // 无已知字段 → 参数 JSON 兜底
         let v = serde_json::json!({"foo": "bar"});
@@ -470,6 +504,44 @@ mod tests {
         assert!(rx.try_recv().is_err(), "allow_always 后不应再发审批事件");
     }
 
+    /// M2：run_command 的 allow_always 只记住「这一条命令」，不放行同一工具的其它命令
+    #[tokio::test]
+    async fn test_tui_approver_allow_always_run_command_is_per_command() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ApiEvent>();
+        let approver = std::sync::Arc::new(TuiApprover::new(tx, 5));
+        let req = |cmd: &str| {
+            build_request(
+                "run_command",
+                RiskTier::Exec,
+                &serde_json::json!({ "command": cmd }),
+            )
+        };
+
+        // 第一次：允许（始终）`cargo test`
+        let a = approver.clone();
+        let t = tokio::spawn(async move { a.approve(req("cargo test")).await });
+        if let ApiEvent::ApprovalRequest { respond, .. } = rx.recv().await.expect("应收到事件") {
+            let _ = respond.send(ApprovalDecision::AllowAlways);
+        }
+        assert_eq!(t.await.unwrap(), ApprovalDecision::AllowAlways);
+
+        // 同一条命令（空白排版不同）→ 直接放行，不再弹窗
+        assert_eq!(
+            approver.approve(req("cargo   test")).await,
+            ApprovalDecision::AllowOnce
+        );
+        assert!(rx.try_recv().is_err(), "同一命令不应再询问");
+
+        // 另一条命令 → 仍需询问（不能被按工具名一放全放）
+        let a = approver.clone();
+        let t = tokio::spawn(async move { a.approve(req("rm -rf target")).await });
+        let ev = rx.recv().await.expect("不同命令应重新弹出审批");
+        if let ApiEvent::ApprovalRequest { respond, .. } = ev {
+            let _ = respond.send(ApprovalDecision::Deny);
+        }
+        assert_eq!(t.await.unwrap(), ApprovalDecision::Deny);
+    }
+
     #[tokio::test]
     async fn test_tui_approver_timeout_denies() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ApiEvent>();
@@ -496,6 +568,7 @@ mod tests {
                 tool: "run_command".into(),
                 tier: RiskTier::Exec,
                 summary: "ls".into(),
+                key: "run_command\u{1}ls".into(),
             })
             .await;
         assert_eq!(d, ApprovalDecision::Deny);

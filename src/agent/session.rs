@@ -11,6 +11,19 @@ use std::time::Duration;
 
 use crate::agent::MemorySystem;
 use crate::agent::SkillEngine;
+
+/// 召回注入的最大字符数（M9：防止少量超长记忆挤占上下文预算）
+pub const RECALL_NOTE_MAX_CHARS: usize = 2000;
+
+/// 按字符截断（不切坏 UTF-8），超长时以 `…` 结尾
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max).collect();
+    out.push('…');
+    out
+}
 use crate::agent::event_sink::EventSink;
 use crate::api::{ApiMessage, ChatRequest, ToolCallData};
 use crate::core::Context;
@@ -105,6 +118,8 @@ pub struct SessionConfig {
     pub hard_ratio: f64,
     /// 审批分级配置（Approval Gate）
     pub approval: crate::core::ApprovalConfig,
+    /// 是否启用每轮记忆蒸馏（`[memory] distill_enabled`；关掉则跳过额外 LLM 调用）
+    pub distill_enabled: bool,
 }
 
 impl SessionConfig {
@@ -123,6 +138,7 @@ impl SessionConfig {
             nudge_ratio: config.context.nudge_ratio,
             hard_ratio: config.context.hard_ratio,
             approval: config.approval.clone(),
+            distill_enabled: config.memory.distill_enabled,
         }
     }
 }
@@ -380,6 +396,7 @@ impl AgentSession {
             approver: self.approver.clone(),
             approval_gate_active,
             memory_scope: self.memory_scope(),
+            incognito: self.incognito,
         })
     }
 
@@ -457,6 +474,9 @@ impl AgentSession {
                             .collect::<Vec<_>>()
                             .join("\n");
                         tracing::debug!("召回 {} 条记忆（scope={scope}）", results.len());
+                        // M9：召回注入设长度上限 —— 记忆条数/长度不可控，整段塞进请求
+                        // 会悄悄挤占上下文预算（5 条长记忆可达数千字）。
+                        let recall = truncate_chars(&recall, RECALL_NOTE_MAX_CHARS);
                         self.recall_note = Some(format!("【相关记忆】\n{}", recall));
                     }
                 }
@@ -1100,7 +1120,12 @@ impl AgentSession {
             // 此前是每轮把【问题】【回答】原样入库（= 聊天记录）；现在改为
             // 后台蒸馏：值得记才写一条「陈述句」，不值得（NONE）不写。
             // 隐身模式（/incognito）下跳过。
-            if !self.incognito && !final_text.is_empty() && !user_msg.is_empty() {
+            // M9：`[memory] distill_enabled = false` 时跳过蒸馏（每轮一次额外 LLM 调用）
+            if self.config.distill_enabled
+                && !self.incognito
+                && !final_text.is_empty()
+                && !user_msg.is_empty()
+            {
                 if let Some(mem) = self.memory.clone() {
                     let mem_msg = user_msg.to_string();
                     let mem_text = final_text.clone();
@@ -1941,6 +1966,7 @@ mod context_fold_tests {
             nudge_ratio,
             hard_ratio,
             approval: Default::default(),
+            distill_enabled: true,
         };
         let session = AgentSession::new(
             session_id.to_string(),
@@ -2296,6 +2322,7 @@ mod context_fold_tests {
                     mode: crate::core::ApprovalMode::Ask,
                     ..Default::default()
                 },
+                distill_enabled: true,
             };
             let mk = |id: &str| {
                 let transport = Arc::new(MockTransport {
@@ -2510,6 +2537,7 @@ mod cancel_tests {
             nudge_ratio: 0.6,
             hard_ratio: 0.9,
             approval: Default::default(),
+            distill_enabled: true,
         };
         let session = AgentSession::new(
             "cancel-test".to_string(),
@@ -2668,6 +2696,7 @@ mod recall_tests {
             nudge_ratio: 0.6,
             hard_ratio: 0.9,
             approval: Default::default(),
+            distill_enabled: true,
         }
     }
 
@@ -2724,6 +2753,51 @@ mod recall_tests {
             !log.iter().any(|m| m.content.contains("【相关记忆】")),
             "召回注入不应写入 log"
         );
+    }
+
+    /// M9：召回注入有长度上限（超长记忆不会整段塞进请求）
+    #[tokio::test]
+    async fn test_recall_note_truncated_to_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mem = Arc::new(Mutex::new(
+            MemorySystem::open(tmp.path().join("memory.db")).unwrap(),
+        ));
+        // 一条 5000 字的记忆：远超 RECALL_NOTE_MAX_CHARS
+        let long = format!("recallword {}", "记".repeat(5000));
+        mem.lock()
+            .unwrap()
+            .remember_scoped(&long, &[], "rhermes", "chat:1")
+            .unwrap();
+
+        let captured = Arc::new(StdMutex::new(Vec::new()));
+        let transport = Arc::new(CaptureTransport {
+            captured: Arc::clone(&captured),
+        });
+        let mut session = AgentSession::new(
+            "chat:1".to_string(),
+            "你是测试助手".to_string(),
+            None,
+            Some(Arc::clone(&mem)),
+            None,
+            transport,
+            Arc::new(SilentSink),
+            recall_test_config(),
+            None,
+        );
+        session.handle_message("recallword").await;
+
+        let caps = captured.lock().unwrap();
+        let note = caps[0]
+            .iter()
+            .find(|m| m.content.contains("【相关记忆】"))
+            .expect("应包含召回注入");
+        // 正文 + 标题行应受控（2000 字符 + 标题/省略号余量）
+        assert!(
+            note.content.chars().count() <= RECALL_NOTE_MAX_CHARS + 64,
+            "召回注入应被截断，实际 {} 字符",
+            note.content.chars().count()
+        );
+        assert!(note.content.ends_with('…') || note.content.chars().count() < 300);
     }
 
     /// 隐身模式：不召回记忆

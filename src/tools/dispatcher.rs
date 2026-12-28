@@ -155,9 +155,24 @@ impl ToolDispatcher {
             let hooks = hooks.clone();
 
             join_set.spawn(async move {
+                // L1：信号量只在本函数内创建，正常不会关闭；这里仍不用 expect ——
+                // 把「关闭」降级成一次错误结果，避免一个内部不变量把整个进程 panic 掉。
+                let call_id = call.id.clone();
+                let tool_name = call.name.clone();
                 let run = async move {
-                    let _permit = sem.acquire().await.expect("信号量获取失败");
-                    execute_tool_call(&reg, call, &approval, &whitelist, &hooks).await
+                    match sem.acquire().await {
+                        Ok(permit) => {
+                            let result =
+                                execute_tool_call(&reg, call, &approval, &whitelist, &hooks).await;
+                            drop(permit);
+                            result
+                        }
+                        Err(_) => ToolResult::error(
+                            call_id,
+                            tool_name,
+                            "⛔ 工具调度器内部错误：并发信号量已关闭".to_string(),
+                        ),
+                    }
                 };
                 match scope {
                     Some(scope) => crate::core::with_session_scope(scope, run).await,
@@ -232,7 +247,12 @@ async fn execute_tool_call(
     let origin = crate::core::current_scope()
         .map(|s| s.origin.clone())
         .unwrap_or_default();
-    let args_json = call.arguments.to_string();
+    // M3：参数 JSON 可能是几十 KB（write_file 的 content），Windows 环境块 32KB 上限，
+    // 整段塞进环境变量会让钩子进程启动失败（pre 失败 = 拒绝调用）。统一截断+标记。
+    let args_json = crate::tools::hooks::env_value(
+        &call.arguments.to_string(),
+        crate::tools::hooks::ARGS_ENV_MAX_CHARS,
+    );
 
     // pre_tool_use hook：退出码非 0 → 拒绝本次调用（输出摘要回给模型）
     if !hooks.pre_tool_use.trim().is_empty() {
@@ -265,10 +285,10 @@ async fn execute_tool_call(
             Ok(s) => (true, s.clone()),
             Err(e) => (false, format!("{e}")),
         };
-        let truncated: String = output
-            .chars()
-            .take(crate::tools::hooks::OUTPUT_ENV_MAX_CHARS)
-            .collect();
+        let truncated = crate::tools::hooks::env_value(
+            &output,
+            crate::tools::hooks::OUTPUT_ENV_MAX_CHARS,
+        );
         let envs = vec![
             ("RHERMES_TOOL", name.clone()),
             ("RHERMES_TOOL_ARGS", args_json),
@@ -623,6 +643,7 @@ mod tests {
                 approver: None,
                 approval_gate_active: false,
                 memory_scope: crate::agent::TUI_SCOPE.to_string(),
+                incognito: false,
             })
         };
         let make_calls = || {
@@ -686,6 +707,7 @@ mod tests {
             approver,
             approval_gate_active: true,
             memory_scope: crate::agent::TUI_SCOPE.to_string(),
+            incognito: false,
         })
     }
 

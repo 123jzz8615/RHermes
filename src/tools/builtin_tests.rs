@@ -277,6 +277,94 @@ async fn test_write_file_rejects_protected_file_via_symlink() {
     );
 }
 
+/// L4：§ 截断按字符计数（此前用字节数，中文条目会被提前近 3 倍砍掉）
+#[test]
+fn test_memory_truncate_by_section_counts_chars() {
+    // 两条中文条目，各 20 字：总计约 44 字（含 § 分隔），远小于 60 字节限额…
+    let content = format!("§ {}", "甲".repeat(20)) + &format!("§ {}", "乙".repeat(20));
+    assert!(content.len() > 60, "字节数应远超 60（每个汉字 3 字节）");
+    // 上限 60 字符：按字符口径两条都该保留；按旧字节口径会被砍到只剩一条
+    let kept = memory_truncate_by_section(&content, 60);
+    assert_eq!(kept, content, "按字符口径不应截断");
+    assert!(kept.chars().count() <= 60);
+
+    // 上限 30 字符：只保留第一条
+    let kept = memory_truncate_by_section(&content, 30);
+    assert!(kept.contains('甲') && !kept.contains('乙'), "应只留最旧一条: {kept}");
+    assert!(kept.chars().count() <= 30);
+
+    // 不切坏 UTF-8：结果总是合法字符串
+    let _ = kept.as_bytes();
+}
+
+/// M8：受保护文件检查必须看穿 `$VAR` / `${VAR}` / `%VAR%` / `~` 写法
+#[test]
+fn test_command_reads_protected_file_expands_vars_and_home() {
+    let dir = tempfile::tempdir().expect("创建临时目录失败");
+    let env = dir.path().join(".env");
+    std::fs::write(&env, "KEEP=1").unwrap();
+    // 唯一变量名，避免与其它并行测试互相影响
+    // SAFETY: 测试进程内设置唯一名字的环境变量
+    unsafe { std::env::set_var("RHERMES_TEST_PROT_DIR", dir.path()) };
+
+    for cmd in [
+        "cat $RHERMES_TEST_PROT_DIR/.env",
+        "cat ${RHERMES_TEST_PROT_DIR}/.env",
+        "cat %RHERMES_TEST_PROT_DIR%\\.env",
+    ] {
+        assert!(
+            command_reads_protected_file(cmd).is_some(),
+            "应拦截变量写法: {cmd}"
+        );
+    }
+    // 未知变量：无法展开 → 沿用旧行为（不判定）
+    assert!(command_reads_protected_file("cat $NO_SUCH_VAR_XYZ/.env").is_none());
+
+    // token 展开本身（含 ~）：
+    assert_eq!(
+        expand_command_token("$RHERMES_TEST_PROT_DIR/.env").unwrap(),
+        format!("{}/.env", dir.path().to_string_lossy())
+    );
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        assert_eq!(
+            expand_command_token("~/.env").unwrap(),
+            format!("{home}/.env")
+        );
+    }
+}
+
+/// M6：隐身会话的 memory 工具拒绝写入（读取仍允许）
+#[tokio::test]
+async fn test_memory_tool_refuses_write_when_incognito() {
+    let dir = tempfile::tempdir().expect("创建临时目录失败");
+    let scope = std::sync::Arc::new(crate::core::SessionScope {
+        workspace: dir.path().to_string_lossy().replace('\\', "/"),
+        context: std::sync::Arc::new(std::sync::Mutex::new(crate::core::Context::new(
+            "incognito test",
+        ))),
+        origin: "tui".to_string(),
+        approver: None,
+        approval_gate_active: false,
+        memory_scope: crate::agent::TUI_SCOPE.to_string(),
+        incognito: true,
+    });
+    let err = crate::core::with_session_scope(scope, async {
+        Memory
+            .execute(serde_json::json!({
+                "action": "add",
+                "target": "memory",
+                "content": "这段不该被写入"
+            }))
+            .await
+    })
+    .await
+    .expect_err("隐身模式必须拒绝写入");
+    assert!(
+        err.to_string().contains("隐身"),
+        "错误信息应说明隐身模式: {err}"
+    );
+}
+
 /// 写入目标本身是已存在的目录：在写 tmp 之前拒绝（否则 tmp 会落在目录的父目录）
 #[tokio::test]
 async fn test_write_file_rejects_directory_target() {
@@ -1001,6 +1089,7 @@ async fn test_session_scope_workspace_isolates_tools() {
             approver: None,
             approval_gate_active: false,
             memory_scope: crate::agent::TUI_SCOPE.to_string(),
+            incognito: false,
         })
     };
     let norm = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
@@ -1103,6 +1192,7 @@ async fn test_search_and_glob_reject_workspace_escape() {
         approver: None,
         approval_gate_active: false,
         memory_scope: crate::agent::TUI_SCOPE.to_string(),
+        incognito: false,
     });
 
     let sibling_file = sibling.join("secret.txt").to_string_lossy().to_string();
@@ -1317,6 +1407,7 @@ async fn with_test_workspace<T>(
         approver: None,
         approval_gate_active: false,
         memory_scope: crate::agent::TUI_SCOPE.to_string(),
+        incognito: false,
     });
     crate::core::with_session_scope(scope, fut).await
 }

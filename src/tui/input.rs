@@ -15,6 +15,30 @@ use super::{InputMode, SelectionKind};
 use crate::channel::InboundMessage;
 use crate::core::Config;
 
+/// 运行中可以立即执行的「本地即时命令」白名单（只读 / 界面类，不影响进行中的回合）
+///
+/// 只按命令名判断（不看参数形态）：`/config set`、`/theme set` 之类也放行，
+/// 它们改的是本地配置，不会与进行中的模型回合抢会话状态。
+fn local_instant_command(input: &str) -> bool {
+    let name = input
+        .split([' ', '\u{3000}'])
+        .next()
+        .unwrap_or_default();
+    matches!(
+        name,
+        "/help"
+            | "/?"
+            | "/version"
+            | "/tools"
+            | "/thinking"
+            | "/clear"
+            | "/theme"
+            | "/config"
+            | "/quit"
+            | "/exit"
+    )
+}
+
 impl App {
     // ---- 输入提交与命令分发（P1 拆分：原 KeyCode::Enter 臂 ~700 行单体） ----
 
@@ -26,27 +50,36 @@ impl App {
     /// 输入历史维护。
     fn handle_submit(&mut self, text: String) {
         if self.running {
-            // 运行中提交：入队（FIFO，本轮结束后自动发送），不再丢弃用户输入。
-            let input = text.trim().to_string();
-            if input.is_empty() {
+            // M1：本地即时命令（/help /version /theme /config /clear …）运行中也立即执行，
+            // 不入队 —— 它们只是读状态 / 切界面，不碰模型回合，排队只会让用户干等。
+            // 其余本地命令（/note /归档 /compress /new /init …）与 Router 命令仍排队：
+            // 它们会写文件/记忆、转发到会话侧或重置会话状态，插进正在跑的回合会造成竞争。
+            let trimmed = text.trim();
+            let is_instant = local_instant_command(trimmed);
+            if !is_instant {
+                // 其余输入（普通消息 / Router 命令）入队（FIFO，本轮结束后自动发送）
+                let input = trimmed.to_string();
+                if input.is_empty() {
+                    return;
+                }
+                self.queued_inputs.push_back(input.clone());
+                let preview: String = input.chars().take(40).collect();
+                self.messages.push(Message::system(format!(
+                    "📥 已排队（第 {} 条），本轮结束后自动发送：{preview}",
+                    self.queued_inputs.len()
+                )));
+                // 与正常提交一致：记入输入历史并清空输入框
+                self.input_history.push(input);
+                if self.input_history.len() > 50 {
+                    self.input_history.remove(0);
+                }
+                self.history_idx = self.input_history.len();
+                self.composer.set_text("");
+                self.cmd_suggestions.clear();
+                self.suggestion_idx = 0;
                 return;
             }
-            self.queued_inputs.push_back(input.clone());
-            let preview: String = input.chars().take(40).collect();
-            self.messages.push(Message::system(format!(
-                "📥 已排队（第 {} 条），本轮结束后自动发送：{preview}",
-                self.queued_inputs.len()
-            )));
-            // 与正常提交一致：记入输入历史并清空输入框
-            self.input_history.push(input);
-            if self.input_history.len() > 50 {
-                self.input_history.remove(0);
-            }
-            self.history_idx = self.input_history.len();
-            self.composer.set_text("");
-            self.cmd_suggestions.clear();
-            self.suggestion_idx = 0;
-            return;
+            // 本地命令：不 return —— 继续走下面的本地分发（运行中立即执行）
         }
         let input = text.trim().to_string();
         if input.is_empty() {
@@ -221,16 +254,31 @@ impl App {
                 let _ = respond.send(decision);
             }
         }
-        if self.input_mode == InputMode::Approval {
-            self.input_mode = InputMode::Normal;
-        }
+        self.restore_mode_after_approval();
     }
 
     /// 丢弃待处理审批弹窗（不回包；oneshot 关闭 → 闸门按拒绝处理）
     pub(super) fn clear_pending_approval(&mut self) {
-        if self.pending_approval.take().is_some() && self.input_mode == InputMode::Approval {
-            self.input_mode = InputMode::Normal;
+        if self.pending_approval.take().is_some() {
+            self.restore_mode_after_approval();
         }
+    }
+
+    /// M7：审批结束后恢复进入前的模式
+    ///
+    /// Transcript 弹窗在审批期间仍然开着（remder 时审批在上层），如果直接回 Normal，
+    /// 弹窗的 Esc/↑↓ 就再也没人处理。恢复时确认弹窗仍存在，否则回 Normal。
+    fn restore_mode_after_approval(&mut self) {
+        let prev = self.mode_before_approval.take();
+        if self.input_mode != InputMode::Approval {
+            // 用户/事件在审批期间已切走了模式：尊重现状
+            return;
+        }
+        self.input_mode = match prev {
+            Some(InputMode::Transcript) if self.transcript.is_some() => InputMode::Transcript,
+            Some(InputMode::Selection) if self.selection.is_some() => InputMode::Selection,
+            _ => InputMode::Normal,
+        };
     }
 
     /// 本轮结束后自动发送队列里的下一条消息（Steer 排队）
@@ -408,7 +456,7 @@ impl App {
     }
 
     /// 打开完整会话记录弹窗并持有当前消息快照。
-    fn open_transcript(&mut self) {
+    pub(super) fn open_transcript(&mut self) {
         let popup = TranscriptPopup::from_messages(&self.messages, &self.theme);
         self.transcript = Some(popup);
         self.input_mode = InputMode::Transcript;

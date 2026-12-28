@@ -34,6 +34,22 @@ pub struct HookOutcome {
 const DETAIL_MAX_CHARS: usize = 300;
 /// post 钩子 `RHERMES_TOOL_OUTPUT` 的最大字符数
 pub const OUTPUT_ENV_MAX_CHARS: usize = 2000;
+/// pre/post 钩子 `RHERMES_TOOL_ARGS` 的最大字符数
+///
+/// Windows 环境块上限 32KB：`write_file` 的 content 动辄数十 KB，整段塞进环境变量会让
+/// CreateProcess 直接失败（pre 失败会被当作「拒绝本次调用」）。限 4000 字符，余量充足。
+pub const ARGS_ENV_MAX_CHARS: usize = 4000;
+
+/// 环境变量值截断：超长时保留前缀并标注原始长度（避免静默丢信息）
+pub fn env_value(value: &str, max: usize) -> String {
+    let total = value.chars().count();
+    if total <= max {
+        return value.to_string();
+    }
+    let mut out: String = value.chars().take(max).collect();
+    out.push_str(&format!("…[已截断: 原始 {total} 字符]"));
+    out
+}
 
 /// 按字符截断（避免切坏 UTF-8）
 fn truncate_chars(s: &str, max: usize) -> String {
@@ -166,5 +182,41 @@ mod tests {
         let t = truncate_chars(&s, 300);
         assert_eq!(t.chars().count(), 301);
         assert!(t.ends_with('…'));
+    }
+
+    /// M3：超长参数/输出进环境变量前必须截断（Windows 环境块 32KB 上限）
+    #[test]
+    fn test_env_value_truncates_and_marks() {
+        let short = "x".repeat(100);
+        assert_eq!(env_value(&short, 4000), short, "未超限应原样返回");
+
+        // 50KB 的 JSON（write_file 大 content 的量级）
+        let huge = format!("{{\"content\":\"{}\"}}", "a".repeat(50_000));
+        let v = env_value(&huge, ARGS_ENV_MAX_CHARS);
+        assert!(v.chars().count() < 4100, "截断后应远小于 32KB 环境块上限");
+        assert!(v.starts_with("{\"content\":\"aaaa"), "应保留前缀");
+        assert!(v.contains("已截断"), "应带截断标记: {}", &v[v.len() - 40..]);
+
+        // 输出变量同理
+        let out = "行".repeat(9000);
+        let v = env_value(&out, OUTPUT_ENV_MAX_CHARS);
+        assert!(v.chars().count() <= OUTPUT_ENV_MAX_CHARS + 20);
+        assert!(v.contains("已截断"));
+    }
+
+    /// 超长 RHERMES_TOOL_ARGS 仍能成功启动钩子（真跑一次，验证不撞环境块）
+    #[tokio::test]
+    async fn test_run_hook_with_truncated_huge_args() {
+        #[cfg(windows)]
+        let script = "echo ok";
+        #[cfg(not(windows))]
+        let script = "echo ok";
+        let args = format!("{{\"content\":\"{}\"}}", "a".repeat(50_000));
+        let envs = vec![(
+            "RHERMES_TOOL_ARGS",
+            env_value(&args, ARGS_ENV_MAX_CHARS),
+        )];
+        let out = run_hook(script, &envs, 5).await;
+        assert!(out.ok, "截断后的环境变量不应让钩子启动失败: {out:?}");
     }
 }
