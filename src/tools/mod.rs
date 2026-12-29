@@ -43,6 +43,7 @@ mod run_plugin;
 mod security;
 mod skill_tools;
 mod web;
+mod web_digest;
 mod workspace;
 
 // ---------------------------------------------------------------------------

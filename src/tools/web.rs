@@ -10,6 +10,10 @@ use crate::tools::search::duckduckgo::DuckDuckGoEngine;
 use crate::tools::search::{MultiEngineSearcher, SearchCache};
 use crate::tools::{ParamDef, ParamType, Tool, ToolError, get_string_arg};
 
+use super::web_digest::{
+    DIGEST_BUDGET, ParsedDoc, parse_document_structure, render_digest, render_section,
+};
+
 use super::registry_ext::GLOBAL_CONFIG;
 
 // ---------------------------------------------------------------------------
@@ -365,6 +369,25 @@ pub(crate) fn proxy_fallback_error(proxy: &str, proxy_err: &str, direct_err: &st
     )
 }
 
+/// 外部内容统一用 `<untrusted>` 包裹（安全约束，所有返回路径共用）
+pub(crate) fn wrap_untrusted(body: &str) -> String {
+    format!("<untrusted>
+{body}
+</untrusted>")
+}
+
+/// 按 section 参数渲染：有 section → 该节全文；无 → 结构摘要（预算内）
+fn render_doc_body(
+    doc: &ParsedDoc,
+    section: Option<usize>,
+    max_chars: usize,
+) -> Result<String, ToolError> {
+    match section {
+        Some(n) => render_section(doc, n, max_chars).map_err(ToolError::ExecutionFailed),
+        None => Ok(render_digest(doc, max_chars.min(DIGEST_BUDGET))),
+    }
+}
+
 #[async_trait]
 impl Tool for WebFetch {
     fn name(&self) -> String {
@@ -380,6 +403,11 @@ impl Tool for WebFetch {
         vec![
             ParamDef::required("url", ParamType::String, "要获取的网页 URL"),
             ParamDef::optional("max_chars", ParamType::Integer, "最大字符数（默认 5000）"),
+            ParamDef::optional(
+                "section",
+                ParamType::Integer,
+                "取第 n 节全文（1 基；不带该参数返回结构摘要：标题/大纲/开头正文）",
+            ),
         ]
     }
     async fn execute(&self, args: Value) -> Result<String, ToolError> {
@@ -404,6 +432,22 @@ impl Tool for WebFetch {
             .get("max_chars")
             .and_then(|v| v.as_u64())
             .unwrap_or(5000) as usize;
+        let section_req = args
+            .get("section")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize);
+
+        // 5a：命中文档缓存（TTL 1h / LRU 32）→ 直接用解析结果，不再下载。
+        // 二次 `section=<n>` 取整节、或重复抓同一页都走这里。
+        if let Some(page) = crate::tools::web_digest::cached_document(&url) {
+            let body = render_doc_body(&page.doc, section_req, max_chars)?;
+            let result = format!(
+                "[{}] HTTP {} · {}
+{}",
+                url, page.status, page.content_type, body
+            );
+            return Ok(wrap_untrusted(&result));
+        }
 
         let resp = match fetch_following_redirects(&self.http, &url).await {
             Ok(resp) => resp,
@@ -488,12 +532,23 @@ impl Tool for WebFetch {
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("读取响应失败: {e}")))?;
 
-        // 提取可读文本
-        let text = if content_type.contains("text/html") {
-            extract_article_text(&body)
-        } else {
-            body.clone()
-        };
+        // HTML：解析成结构文档 → 写入缓存 → 默认返回结构摘要（section=<n> 取整节）
+        if content_type.contains("text/html") {
+            let doc = std::sync::Arc::new(parse_document_structure(&body));
+            crate::tools::web_digest::store_document(
+                &url,
+                status.as_u16(),
+                &content_type,
+                std::sync::Arc::clone(&doc),
+            );
+            let rendered = render_doc_body(&doc, section_req, max_chars)?;
+            let result = format!("[{url}] HTTP {status} · {content_type}
+{rendered}");
+            return Ok(wrap_untrusted(&result));
+        }
+
+        // 非 HTML（json/text/xml）：行为保持不变（整段文本 + max_chars 截断）
+        let text = body.clone();
 
         // 截断
         let text: String = text.chars().take(max_chars).collect();
@@ -510,134 +565,5 @@ impl Tool for WebFetch {
             url, text, extra,
         );
         Ok(format!("<untrusted>\n{result}\n</untrusted>"))
-    }
-}
-
-/// 简单的 HTML 标签剥离
-fn strip_html_tags(html: &str) -> String {
-    let mut result = String::with_capacity(html.len());
-    let mut in_tag = false;
-    let mut in_script = false;
-    let mut in_style = false;
-
-    let lower = html.to_lowercase();
-    let bytes = html.as_bytes();
-    let lower_bytes = lower.as_bytes();
-
-    let mut i = 0;
-    while i < bytes.len() {
-        if !in_tag && bytes[i] == b'<' {
-            // 检测 <script 和 <style
-            let rest_lower = &lower[i..];
-            in_script = rest_lower.starts_with("<script");
-            in_style = rest_lower.starts_with("<style");
-            in_tag = true;
-            i += 1;
-            continue;
-        }
-        if in_tag && bytes[i] == b'>' {
-            // 检测 </script> 和 </style>
-            if (in_script
-                && lower_bytes[i.saturating_sub(8)..=i]
-                    .windows(9)
-                    .any(|w| w == b"</script>"))
-                || (in_style
-                    && lower_bytes[i.saturating_sub(6)..=i]
-                        .windows(7)
-                        .any(|w| w == b"</style>"))
-            {
-                in_script = false;
-                in_style = false;
-            }
-            in_tag = false;
-            i += 1;
-            if !in_script && !in_style {
-                result.push(' ');
-            }
-            continue;
-        }
-        if in_tag || in_script || in_style {
-            i += 1;
-            continue;
-        }
-        // 合并多个空白
-        if bytes[i] == b' ' || bytes[i] == b'\t' || bytes[i] == b'\n' || bytes[i] == b'\r' {
-            if !result.ends_with(' ') {
-                result.push(' ');
-            }
-        } else {
-            result.push(bytes[i] as char);
-        }
-        i += 1;
-    }
-
-    result.trim().to_string()
-}
-
-/// 用 scraper 提取网页正文（优先 article/main，移除噪声元素）
-fn extract_article_text(html: &str) -> String {
-    let document = scraper::Html::parse_document(html);
-    let body_sel = scraper::Selector::parse("body").unwrap();
-    let remove_sel = scraper::Selector::parse(
-        "script, style, nav, header, footer, aside, noscript, iframe, form, button",
-    )
-    .unwrap();
-
-    // 优先从 article 或 main 提取
-    let main_sel = scraper::Selector::parse("article, main, [role='main']").unwrap();
-    let root = document
-        .select(&main_sel)
-        .next()
-        .or_else(|| document.select(&body_sel).next());
-
-    let Some(root) = root else {
-        return strip_html_tags(html);
-    };
-
-    // 收集文本
-    let mut parts = Vec::new();
-    collect_text(&root, &remove_sel, &mut parts);
-    let text = parts.join("\n");
-
-    if text.trim().is_empty() {
-        // fallback: 用旧方法
-        return strip_html_tags(html);
-    }
-    text
-}
-
-/// 递归收集文本，跳过需要移除的元素
-fn collect_text(
-    node: &scraper::ElementRef<'_>,
-    remove_sel: &scraper::Selector,
-    parts: &mut Vec<String>,
-) {
-    use scraper::ElementRef;
-
-    for child in node.children() {
-        if let Some(child_ref) = ElementRef::wrap(child) {
-            let tag = child_ref.value().name();
-            if matches!(
-                tag,
-                "script"
-                    | "style"
-                    | "nav"
-                    | "header"
-                    | "footer"
-                    | "aside"
-                    | "noscript"
-                    | "iframe"
-                    | "form"
-                    | "button"
-            ) {
-                continue;
-            }
-            collect_text(&child_ref, remove_sel, parts);
-        } else if let Some(text) = child.value().as_text() {
-            let text = text.trim();
-            if !text.is_empty() {
-                parts.push(text.to_string());
-            }
-        }
     }
 }

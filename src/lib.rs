@@ -246,6 +246,8 @@ pub enum McpCommand {
         /// MCP Server 名称
         name: String,
     },
+    /// 🧰 作为 MCP server 运行（stdio JSON-RPC，向客户端暴露只读工具子集）
+    Serve,
     /// 📥 从标准 JSON 文件导入 MCP Server 配置（留空则粘贴 JSON 内容）
     Import {
         /// JSON 文件路径（可选，留空则进入交互粘贴模式）
@@ -438,6 +440,12 @@ async fn handle_common_command(
             }
         }
         CommonCommands::Mcp { command } => match command {
+            McpCommand::Serve => {
+                if let Err(e) = crate::mcp::server::serve(config_path).await {
+                    eprintln!("[RHermes] MCP server 退出: {e}");
+                    std::process::exit(1);
+                }
+            }
             McpCommand::Setup => {
                 if let Err(e) = crate::mcp::setup::run_mcp_setup(config_path) {
                     eprintln!("[RHermes] MCP 配置失败: {e}");

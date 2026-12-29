@@ -6,6 +6,7 @@
 pub mod adapter;
 pub mod config;
 pub mod import;
+pub mod server;
 pub mod setup;
 pub mod sse_transport;
 pub mod tool_wrapper;
