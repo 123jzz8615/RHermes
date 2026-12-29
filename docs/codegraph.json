@@ -2,10 +2,10 @@
   "version": "0.8.7",
   "generated": "2026-12-29",
   "totals": {
-    "files": 119,
-    "lines": 63946,
-    "pub_fns": 633,
-    "tests": 798,
+    "files": 121,
+    "lines": 64689,
+    "pub_fns": 650,
+    "tests": 808,
     "traits": [
       "Approver",
       "Channel",
@@ -135,7 +135,7 @@
     },
     "lib": {
       "files": 1,
-      "lines": 1034,
+      "lines": 1042,
       "pub_fns": 3,
       "tests": 3,
       "traits": [],
@@ -154,10 +154,10 @@
       "deps": []
     },
     "mcp": {
-      "files": 8,
-      "lines": 2725,
-      "pub_fns": 59,
-      "tests": 22,
+      "files": 9,
+      "lines": 3059,
+      "pub_fns": 64,
+      "tests": 27,
       "traits": [
         "McpResourceSource"
       ],
@@ -206,10 +206,10 @@
       ]
     },
     "tools": {
-      "files": 33,
-      "lines": 16361,
-      "pub_fns": 94,
-      "tests": 206,
+      "files": 34,
+      "lines": 16762,
+      "pub_fns": 106,
+      "tests": 211,
       "traits": [
         "Approver",
         "Tool",
@@ -1055,7 +1055,7 @@
       "tests": 7
     },
     "lib.rs": {
-      "lines": 1034,
+      "lines": 1042,
       "deps": [
         "channel",
         "core",
@@ -1145,12 +1145,13 @@
       "tests": 4
     },
     "mcp/mod.rs": {
-      "lines": 24,
+      "lines": 25,
       "deps": [],
       "mods": [
         "adapter",
         "config",
         "import",
+        "server",
         "setup",
         "sse_transport",
         "tool_wrapper",
@@ -1160,6 +1161,19 @@
       "pub_structs": [],
       "pub_traits": [],
       "tests": 0
+    },
+    "mcp/server.rs": {
+      "lines": 333,
+      "deps": [
+        "tools"
+      ],
+      "mods": [],
+      "pub_fns": 5,
+      "pub_structs": [
+        "McpServerState"
+      ],
+      "pub_traits": [],
+      "tests": 5
     },
     "mcp/setup.rs": {
       "lines": 244,
@@ -1530,7 +1544,7 @@
       "tests": 0
     },
     "tools/mod.rs": {
-      "lines": 314,
+      "lines": 315,
       "deps": [],
       "mods": [
         "bcp_tools",
@@ -1555,6 +1569,7 @@
         "security",
         "skill_tools",
         "web",
+        "web_digest",
         "workspace"
       ],
       "pub_fns": 3,
@@ -1823,7 +1838,7 @@
       "tests": 3
     },
     "tools/web.rs": {
-      "lines": 643,
+      "lines": 569,
       "deps": [
         "tools"
       ],
@@ -1835,6 +1850,20 @@
       ],
       "pub_traits": [],
       "tests": 0
+    },
+    "tools/web_digest.rs": {
+      "lines": 474,
+      "deps": [],
+      "mods": [],
+      "pub_fns": 12,
+      "pub_structs": [
+        "DocSection",
+        "ParsedDoc",
+        "CachedPage",
+        "PageCache"
+      ],
+      "pub_traits": [],
+      "tests": 5
     },
     "tools/workspace.rs": {
       "lines": 195,

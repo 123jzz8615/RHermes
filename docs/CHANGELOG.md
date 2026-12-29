@@ -16,6 +16,8 @@
   - 同步更新 README「项目状态」统计（96 文件 / 57,317 行 → 116 文件 / 57,497 行）与「近期亮点」。
 
 ### 新增
+- **web_fetch 结构化摘要 + `section` 取节 + 页面缓存（2026-12-29）**：HTML 不再整页塞给模型——默认返回「标题 / 总字符数 / H1–H3 大纲（编号 + 标题 + 该节字符数）/ 开头正文（总预算 3800 字符）/ 取节提示」，新增 `section=<n>` 参数取某节全文（仍按 max_chars 截断，越界报「section 越界：共 N 节（1..N）」）。解析结果按 URL 缓存（TTL 1 小时 / LRU 32 条），二次取节或重复抓同页不再下载。`<untrusted>` 包裹、SSRF/重定向校验、超时与错误文案、非 HTML 行为保持不变；解析/大纲/摘要/缓存均为纯函数并有 5 项单测。
+- **`rhermes mcp serve`：RHermes 作为 MCP server（2026-12-29）**：stdio JSON-RPC 2.0（一行一条消息），支持 `initialize` / `notifications/initialized` / `ping` / `tools/list` / `tools/call`，未知方法 `-32601`、坏 JSON `-32700`。只暴露只读白名单（`read_file` / `search_content` / `glob` / `web_search` / `web_fetch` / `get_current_time` / `skill_list` / `kb_list`），**不含** run_command / run_commands / write_file / 插件等写或执行工具；`inputSchema` 由现有 `ParamDef` 转 JSON Schema。5 项进程内 handler 测试 + 真实进程冒烟（initialize / tools/list）。客户端配置：`{"mcpServers":{"rhermes":{"command":"rhermes","args":["mcp","serve"]}}}`。
 - **run_commands 批量命令工具（2026-12-29，内置工具 38 → 39）**：`commands` 支持字符串数组或 `{cmd, timeout}` 对象，默认并行 4 条（`parallel: false` 可串行），返回 JSON：每条 `index` / `exit_code` / `duration_ms` / `truncated` / `output`（输出保留末尾 1800 字符 + 截断标记）。任一条命令先过 `check_command_security` / `check_command_hard`，被拒则整批拒绝；工具本身在 approval 分级表中为 Exec 档，进入 `批量命令` 关键词组。描述里明确「并行、互不保证顺序与隔离」。
 - **run_command 可选常驻 shell（`[agent] persistent_shell`，默认 false）**：开启后进程内保留一个 shell（Windows `cmd.exe /V:ON /Q /D /K`，Unix `sh`），命令以 sentinel 收尾取退出码（`!ERRORLEVEL!` / `$?`），连续命令共享 cwd/环境变量；超时或 shell 异常退出会杀掉进程树并自动重建。语义差异：stderr 合并进 stdout、内置快路径停用（cwd 由 shell 解释）。默认关闭时行为与之前完全一致。
 - **run_command 内置快路径（极简只读命令）**：`pwd` / `echo ...` / `cat <单文件>` 在「无 shell 元字符 + 参数形态简单」时进程内直接实现（受保护文件如 `.env` 直接拒绝、路径走工作区边界校验）；其余一律回落真 shell。带管道、重定向、变量展开等元字符的命令绝不走快路径。

@@ -8,10 +8,10 @@
 
 | 指标 | 值 |
 |------|-----|
-| 源文件 | 119 |
-| 总行数 | 63,946 |
-| pub fn | 633 |
-| 单元测试 | 798 |
+| 源文件 | 121 |
+| 总行数 | 64,689 |
+| pub fn | 650 |
+| 单元测试 | 808 |
 | 核心 trait | Approver · Channel · EventSink · McpResourceSource · Plugin · SearchEngine · Tool · Transport · WeComStreamApi |
 
 > 「单元测试」= `src/` 内 `#[test]` / `#[tokio::test]` 属性的**静态计数**，
@@ -34,11 +34,11 @@ graph TD
     knowledge["knowledge<br/>5f/2k行"]
     lib["lib<br/>1f/1k行"]
     main["main<br/>1f/0k行"]
-    mcp["mcp<br/>8f/2k行"]
+    mcp["mcp<br/>9f/3k行"]
     plugin["plugin<br/>4f/0k行"]
     provider["provider<br/>4f/1k行"]
     scheduler["scheduler<br/>1f/0k行"]
-    tools["tools<br/>33f/16k行"]
+    tools["tools<br/>34f/16k行"]
     tui["tui<br/>16f/9k行"]
 
     acp --> agent
@@ -92,17 +92,17 @@ graph TD
 
 | 模块 | 文件 | 行数 | pub fn | 测试 | traits | 依赖 |
 |------|-----:|-----:|-------:|-----:|--------|------|
-| `tools/` | 33 | 16,361 | 94 | 206 | Approver, Tool, SearchEngine | api, core, knowledge, mcp, tui |
+| `tools/` | 34 | 16,762 | 106 | 211 | Approver, Tool, SearchEngine | api, core, knowledge, mcp, tui |
 | `agent/` | 10 | 10,478 | 117 | 133 | EventSink | api, channel, core, knowledge, provider, tools |
 | `tui/` | 16 | 9,918 | 82 | 180 | — | agent, api, channel, core, knowledge, tools |
 | `core/` | 12 | 7,305 | 104 | 117 | — | tui |
 | `channel/` | 12 | 4,750 | 49 | 34 | Channel, WeComStreamApi | agent, api, core |
+| `mcp/` | 9 | 3,059 | 64 | 27 | McpResourceSource | core, tools |
 | `knowledge/` | 5 | 2,806 | 42 | 38 | — | — |
-| `mcp/` | 8 | 2,725 | 59 | 22 | McpResourceSource | core, tools |
 | `acp/` | 4 | 1,752 | 11 | 7 | — | agent, api, core, mcp, tools |
 | `provider/` | 4 | 1,671 | 15 | 18 | Transport | api, core |
 | `api/` | 1 | 1,192 | 11 | 11 | — | core, provider |
-| `lib/` | 1 | 1,034 | 3 | 3 | — | channel, core, tui |
+| `lib/` | 1 | 1,042 | 3 | 3 | — | channel, core, tui |
 | `gateway/` | 2 | 953 | 2 | 0 | — | channel, core |
 | `init/` | 1 | 917 | 1 | 1 | — | core |
 | `plugin/` | 4 | 768 | 16 | 11 | Plugin | tools |
@@ -125,13 +125,13 @@ graph TD
 
 ## 关键类型（跨模块 pub struct/enum，按模块）
 
-- **tools/**: `RiskTier`, `Decision`, `ApprovalDecision`, `ApprovalRequest`, `TuiApprover`, `BcpCompress`, `BcpDecompress`, `BcpSearchContext`, `BcpStatus`, `DelegateTask` (+58)
+- **tools/**: `RiskTier`, `Decision`, `ApprovalDecision`, `ApprovalRequest`, `TuiApprover`, `BcpCompress`, `BcpDecompress`, `BcpSearchContext`, `BcpStatus`, `DelegateTask` (+62)
 - **agent/**: `UmbrellaAction`, `SkillStatus`, `Curator`, `CuratorReport`, `TuiSink`, `ChannelSink`, `ValidationError`, `ValidationResult`, `ResponseValidator`, `NudgeBuilder` (+25)
 - **tui/**: `TuiChannel`, `CommandSource`, `CommandEntry`, `LookupResult`, `Composer`, `App`, `InputMode`, `SelectionKind`, `Fingerprint`, `RenderedMessage` (+12)
 - **core/**: `Config`, `ProxyMode`, `ProxyConfig`, `JevConfig`, `ChannelsConfig`, `WeComConfig`, `WeComMode`, `WeChatConfig`, `TelegramConfig`, `QqConfig` (+38)
 - **channel/**: `ChannelError`, `ChannelManager`, `ChannelStatus`, `ChannelState`, `QqApi`, `QqError`, `GroupMessage`, `GroupAuthor`, `C2cMessage`, `C2cAuthor` (+17)
+- **mcp/**: `McpLogLevel`, `McpToolInfo`, `McpResourceInfo`, `McpAdapter`, `McpAdapterManager`, `McpServerState`, `McpSseTransport`, `McpDirectTransport`, `McpTransportWrapper`, `McpRemoteTool` (+4)
 - **knowledge/**: `NodeIn`, `EdgeIn`, `NodeRow`, `EdgeRow`, `GraphSnapshot`, `NextNode`, `KbStats`, `KbExport`, `TopicOut`, `GraphOut` (+7)
-- **mcp/**: `McpLogLevel`, `McpToolInfo`, `McpResourceInfo`, `McpAdapter`, `McpAdapterManager`, `McpSseTransport`, `McpDirectTransport`, `McpTransportWrapper`, `McpRemoteTool`, `McpListResourcesTool` (+3)
 - **acp/**: `SessionMcp`, `PermissionGate`, `FsReadProxy`, `FsWriteProxy`, `TermProxy`, `ClientCaps`, `AcpSink`
 - **provider/**: `ProviderPool`, `DeepSeekTransport`
 - **api/**: `ChatRequest`, `ToolDef`, `ToolFunction`, `ChatResponse`, `Choice`, `ResponseMessage`, `ResponseToolCall`, `ResponseToolFunction`, `Usage`, `StreamEvent` (+7)
@@ -159,4 +159,4 @@ graph TD
 | `channel/wechat/mod.rs` | 1,099 | 3 | 8 |
 | `agent/skill.rs` | 1,051 | 30 | 14 |
 | `tui/theme.rs` | 1,045 | 12 | 21 |
-| `lib.rs` | 1,034 | 3 | 3 |
+| `lib.rs` | 1,042 | 3 | 3 |

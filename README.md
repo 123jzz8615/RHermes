@@ -69,10 +69,13 @@ rhermes                         # TUI 里 /learn <文档或目录> 建库学习
                                 # /learn <文档或目录> 进入；/stop 退出；/summary 阶段总结
                                 # 复习面板自动按遗忘曲线出题
 
-# MCP 远程工具
+# MCP 远程工具（作为客户端）
 rhermes mcp setup               # 添加 MCP Server（向导）
 rhermes mcp list                # 看看连了哪些
 rhermes mcp import servers.json # 批量导入
+
+# 作为 MCP server（把自己暴露给其它 Agent/编辑器）
+rhermes mcp serve               # stdio JSON-RPC，仅暴露只读工具子集
 
 # Secrets — 只写不读的密钥（存 .env，注入 run_command 子进程环境变量，永不回显）
 rhermes secret set GITHUB_TOKEN # 隐藏输入值
@@ -201,9 +204,9 @@ TYPESAFE_API_KEY=your-key        # 启用判断层才需要
 | 指标 | 值 |
 |------|:---|
 | 版本 | **v0.8.7**（2026-12-12 发布；v0.8.4–v0.8.7 tag 均已推送远端） |
-| 代码规模 | 119 个 `.rs` 文件（63,946 行，`src/` 目录 wc -l 口径；2026-12-29 合并 master 后统计） |
+| 代码规模 | 121 个 `.rs` 文件（64,689 行，`src/` 目录 wc -l 口径；2026-12-29 统计） |
 | 内置工具 | 39 个（+ 条件注册 `run_plugin`、`wasm_*`、`mcp__*`） |
-| 测试 | 实测 796 个通过（794 lib 单测 + 2 kb_e2e 集成；另有 3 个 jev 集成测试默认 `#[ignore]`，需真实凭证） |
+| 测试 | 实测 806 个通过（804 lib 单测 + 2 kb_e2e 集成；另有 3 个 jev 集成测试默认 `#[ignore]`，需真实凭证） |
 | 顶层模块 | 14 个目录 + `debug.rs` / `lib.rs` / `main.rs` |
 | 支持渠道 | TUI / 微信 / 企业微信 / Telegram / QQ（QQ 仅 gateway 模式） |
 | 可执行程序 | rhermes |

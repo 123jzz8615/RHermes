@@ -236,7 +236,7 @@
 | **AI 自装工具** | `home/bin` 统一目录；`run_command` 子进程 PATH 前缀；`agent.bootstrap_tools` 默认 **false**，在 `rhermes init` 向导里开启后才于启动时预装 `uv` / `node.exe` / `npm.cmd` / `npx.cmd`（失败留 24 小时冷却标记） | `src/core/path.rs` / `src/core/tool_bootstrap.rs` / `src/tools/builtin.rs` |
 | `get_current_time` | 获取当前时间（可指定时区） | `src/tools/builtin.rs` |
 | `web_search` | 搜索引擎搜索（多引擎：Bing/DuckDuckGo/SearXNG/Serper/百度） | `src/tools/builtin.rs` |
-| `web_fetch` | 获取网页 HTML 内容并提取文本；代理请求失败回退直连一次 | `src/tools/builtin.rs` |
+| `web_fetch` | 获取网页并返回**结构化摘要**（标题 / 总字数 / H1–H3 大纲 / 开头正文，预算 3800 字符）；`section=<n>` 取某节全文；解析结果按 URL 缓存（TTL 1h / LRU 32）；代理失败回退直连一次；输出仍包 `<untrusted>` | `src/tools/web.rs` + `web_digest.rs` |
 | `delegate_task` | 子任务委托（调用子 Agent 系统） | `src/tools/builtin.rs` |
 | `run_skill` | 执行已注册的技能（inline/subagent 模式） | `src/tools/builtin.rs` |
 | `skill_list` | 列出所有可用技能（支持 tag 过滤） | `src/tools/builtin.rs` |
@@ -572,6 +572,7 @@
   - `rhermes debug export <session-id>` — 导出调试报告
   - `rhermes gateway <start|stop|status|channel|setup>` — 守护进程管理
   - `rhermes mcp setup|remove|list|import` — MCP 客户端管理（**无 `add`**，添加走交互式 `setup`）
+  - `rhermes mcp serve` — **作为 MCP server**（stdio JSON-RPC 2.0），向客户端暴露只读工具子集
   - `rhermes config init|check` — 配置管理
 
 ---
@@ -615,6 +616,24 @@ rhermes secret remove <NAME>    # 删除密钥
 
 ---
 
+## 14b. RHermes 作为 MCP server (`mcp/server.rs`)
+
+- **描述**：`rhermes mcp serve` 把 RHermes 变成 stdio MCP server（JSON-RPC 2.0，一行一条消息），供其它 Agent/编辑器调用
+- **源文件**：`src/mcp/server.rs`；CLI 入口 `src/lib.rs`（`McpCommand::Serve`）
+- **方法**：`initialize`（protocolVersion / `capabilities.tools` / serverInfo）/ `notifications/initialized`（忽略）/ `ping` / `tools/list` / `tools/call`；未知方法返回 `-32601`，坏 JSON 返回 `-32700`
+- **暴露工具（只读白名单，定义在 `EXPOSED_TOOLS`）**：`read_file` / `search_content` / `glob` / `web_search` / `web_fetch` / `get_current_time` / `skill_list` / `kb_list`
+  - 绝不暴露 `run_command` / `run_commands` / `write_file` / 插件 / memory 等写或执行类工具；工具自身校验照旧（read_file 仍受工作区边界与受保护文件检查约束）
+  - `tools/list` 的 `inputSchema` 直接由现有 `ParamDef` 转 JSON Schema
+- **客户端配置**：
+
+```json
+{
+  "mcpServers": {
+    "rhermes": { "command": "rhermes", "args": ["mcp", "serve"] }
+  }
+}
+```
+
 ## 15. ACP Agent 模式 (acp/)
 - **描述**：`rhermes acp` 子命令——stdio JSON-RPC 服务器（官方 `agent-client-protocol` SDK），被 Zed / JetBrains / Neovim 等 ACP 客户端拉起（D26）
 - **源文件**：`src/acp/mod.rs`（协议骨架 / dispatch）、`src/acp/proxy.rs`（fs/terminal 工具代理 + 权限闸门 + 会话注册表）、`src/acp/sink.rs`（EventSink → `session/update`）、`src/acp/mcp_attach.rs`（会话级 MCP 接入）
@@ -632,12 +651,12 @@ rhermes secret remove <NAME>    # 删除密钥
 | 维度 | 数量 |
 |------|------|
 | 顶层模块 | 14 个目录 + debug.rs / lib.rs / main.rs |
-| 代码规模 | 119 个 `.rs` / 63,946 行（2026-12-29，`wc -l` 口径，见 `docs/codegraph.md`） |
+| 代码规模 | 121 个 `.rs` / 64,689 行（2026-12-29，`wc -l` 口径，见 `docs/codegraph.md`） |
 | 内置工具 | 39 个（另 `run_plugin` 条件注册、`wasm_*`、`mcp__*` 动态） |
 | 搜索引擎 | 5 种（Bing/DuckDuckGo/SearXNG/Serper/百度） |
 | 通信通道 | 5 种（TUI/微信/企微/Telegram/QQ）；QQ 官方 Bot 支持群聊 + C2C + 被动回复；Web 通道已随 v0.8.2 删除 |
 | MCP 传输 | 3 种（stdio/SSE/Direct） |
-| 测试 | `cargo test` 实测 796 个通过（794 lib 单测 + 2 kb_e2e 集成），另 3 个 jev 集成测试默认 `#[ignore]` |
+| 测试 | `cargo test` 实测 806 个通过（804 lib 单测 + 2 kb_e2e 集成），另 3 个 jev 集成测试默认 `#[ignore]` |
 | 危险命令黑名单 | 75 条（48 危险模式 + 27 链式绕过） |
 | 学习模式 | 3 种（explore/scaffold/locked） |
 | 代理模式 | 3 种（all/off/auto） |
