@@ -8,10 +8,10 @@
 
 | 指标 | 值 |
 |------|-----|
-| 源文件 | 118 |
-| 总行数 | 62,752 |
-| pub fn | 627 |
-| 单元测试 | 784 |
+| 源文件 | 119 |
+| 总行数 | 63,714 |
+| pub fn | 633 |
+| 单元测试 | 791 |
 | 核心 trait | Approver · Channel · EventSink · McpResourceSource · Plugin · SearchEngine · Tool · Transport · WeComStreamApi |
 
 > 「单元测试」= `src/` 内 `#[test]` / `#[tokio::test]` 属性的**静态计数**，
@@ -38,7 +38,7 @@ graph TD
     plugin["plugin<br/>4f/0k行"]
     provider["provider<br/>4f/1k行"]
     scheduler["scheduler<br/>1f/0k行"]
-    tools["tools<br/>32f/15k行"]
+    tools["tools<br/>33f/16k行"]
     tui["tui<br/>16f/9k行"]
 
     acp --> agent
@@ -92,10 +92,10 @@ graph TD
 
 | 模块 | 文件 | 行数 | pub fn | 测试 | traits | 依赖 |
 |------|-----:|-----:|-------:|-----:|--------|------|
-| `tools/` | 32 | 15,419 | 88 | 199 | Approver, Tool, SearchEngine | api, core, knowledge, mcp, tui |
+| `tools/` | 33 | 16,361 | 94 | 206 | Approver, Tool, SearchEngine | api, core, knowledge, mcp, tui |
 | `agent/` | 10 | 10,478 | 117 | 133 | EventSink | api, channel, core, knowledge, provider, tools |
 | `tui/` | 16 | 9,686 | 82 | 173 | — | agent, api, channel, core, knowledge, tools |
-| `core/` | 12 | 7,285 | 104 | 117 | — | tui |
+| `core/` | 12 | 7,305 | 104 | 117 | — | tui |
 | `channel/` | 12 | 4,750 | 49 | 34 | Channel, WeComStreamApi | agent, api, core |
 | `knowledge/` | 5 | 2,806 | 42 | 38 | — | — |
 | `mcp/` | 8 | 2,725 | 59 | 22 | McpResourceSource | core, tools |
@@ -125,7 +125,7 @@ graph TD
 
 ## 关键类型（跨模块 pub struct/enum，按模块）
 
-- **tools/**: `RiskTier`, `Decision`, `ApprovalDecision`, `ApprovalRequest`, `TuiApprover`, `BcpCompress`, `BcpDecompress`, `BcpSearchContext`, `BcpStatus`, `DelegateTask` (+55)
+- **tools/**: `RiskTier`, `Decision`, `ApprovalDecision`, `ApprovalRequest`, `TuiApprover`, `BcpCompress`, `BcpDecompress`, `BcpSearchContext`, `BcpStatus`, `DelegateTask` (+58)
 - **agent/**: `UmbrellaAction`, `SkillStatus`, `Curator`, `CuratorReport`, `TuiSink`, `ChannelSink`, `ValidationError`, `ValidationResult`, `ResponseValidator`, `NudgeBuilder` (+25)
 - **tui/**: `TuiChannel`, `CommandSource`, `CommandEntry`, `LookupResult`, `Composer`, `App`, `InputMode`, `SelectionKind`, `Fingerprint`, `RenderedMessage` (+12)
 - **core/**: `Config`, `ProxyMode`, `ProxyConfig`, `JevConfig`, `ChannelsConfig`, `WeComConfig`, `WeComMode`, `WeChatConfig`, `TelegramConfig`, `QqConfig` (+38)
@@ -145,11 +145,11 @@ graph TD
 
 | 文件 | 行数 | pub fn | 测试 |
 |------|-----:|-------:|-----:|
-| `core/config.rs` | 2,911 | 10 | 27 |
+| `core/config.rs` | 2,931 | 10 | 27 |
 | `agent/session.rs` | 2,837 | 23 | 27 |
 | `core/context.rs` | 2,258 | 29 | 51 |
 | `agent/router.rs` | 2,223 | 11 | 22 |
-| `tools/builtin_tests.rs` | 1,905 | 0 | 71 |
+| `tools/builtin_tests.rs` | 2,200 | 0 | 78 |
 | `knowledge/store.rs` | 1,786 | 28 | 19 |
 | `agent/memory.rs` | 1,731 | 29 | 28 |
 | `tui/mod_tests.rs` | 1,644 | 0 | 85 |

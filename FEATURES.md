@@ -223,7 +223,7 @@
   - 子任务 panic 会产出 `ToolResult::error("unknown","unknown", …)`（此时 call_id 丢失）
   - 全局工具定义获取（`all_tool_defs()`）
 
-### 3.3 内置工具 — 38 个（+MCP 动态 +Wasm 插件）
+### 3.3 内置工具 — 39 个（+MCP 动态 +Wasm 插件）
 
 | 工具名 | 描述 | 源文件 |
 |--------|------|--------|
@@ -232,6 +232,7 @@
 | `search_content` | 搜索文件内容（正则表达式，支持目录递归） | `src/tools/builtin.rs` |
 | `glob` | 使用 glob 模式查找文件 | `src/tools/builtin.rs` |
 | `run_command` | 执行 shell 命令（以当前用户权限运行，不局限于工作目录；危险命令黑名单 75 条属误操作防护，不是安全边界；真正的访问控制是白名单 + `command_require_confirm`） | `src/tools/builtin.rs` |
+| `run_commands` | 批量执行命令（默认并行 4、可 `parallel: false` 串行；每条独立过安全检查，输出保留末尾 1800 字符；互不保证顺序与隔离） | `src/tools/exec.rs` |
 | **AI 自装工具** | `home/bin` 统一目录；`run_command` 子进程 PATH 前缀；`agent.bootstrap_tools` 默认 **false**，在 `rhermes init` 向导里开启后才于启动时预装 `uv` / `node.exe` / `npm.cmd` / `npx.cmd`（失败留 24 小时冷却标记） | `src/core/path.rs` / `src/core/tool_bootstrap.rs` / `src/tools/builtin.rs` |
 | `get_current_time` | 获取当前时间（可指定时区） | `src/tools/builtin.rs` |
 | `web_search` | 搜索引擎搜索（多引擎：Bing/DuckDuckGo/SearXNG/Serper/百度） | `src/tools/builtin.rs` |
@@ -631,12 +632,12 @@ rhermes secret remove <NAME>    # 删除密钥
 | 维度 | 数量 |
 |------|------|
 | 顶层模块 | 14 个目录 + debug.rs / lib.rs / main.rs |
-| 代码规模 | 118 个 `.rs` / 62,752 行（2026-12-29，`wc -l` 口径，见 `docs/codegraph.md`） |
-| 内置工具 | 38 个（另 `run_plugin` 条件注册、`wasm_*`、`mcp__*` 动态） |
+| 代码规模 | 119 个 `.rs` / 63,714 行（2026-12-29，`wc -l` 口径，见 `docs/codegraph.md`） |
+| 内置工具 | 39 个（另 `run_plugin` 条件注册、`wasm_*`、`mcp__*` 动态） |
 | 搜索引擎 | 5 种（Bing/DuckDuckGo/SearXNG/Serper/百度） |
 | 通信通道 | 5 种（TUI/微信/企微/Telegram/QQ）；QQ 官方 Bot 支持群聊 + C2C + 被动回复；Web 通道已随 v0.8.2 删除 |
 | MCP 传输 | 3 种（stdio/SSE/Direct） |
-| 测试 | `cargo test` 实测 782 个通过（780 lib 单测 + 2 kb_e2e 集成），另 3 个 jev 集成测试默认 `#[ignore]` |
+| 测试 | `cargo test` 实测 789 个通过（787 lib 单测 + 2 kb_e2e 集成），另 3 个 jev 集成测试默认 `#[ignore]` |
 | 危险命令黑名单 | 75 条（48 危险模式 + 27 链式绕过） |
 | 学习模式 | 3 种（explore/scaffold/locked） |
 | 代理模式 | 3 种（all/off/auto） |

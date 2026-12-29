@@ -2,10 +2,10 @@
   "version": "0.8.7",
   "generated": "2026-12-29",
   "totals": {
-    "files": 118,
-    "lines": 62752,
-    "pub_fns": 627,
-    "tests": 784,
+    "files": 119,
+    "lines": 63714,
+    "pub_fns": 633,
+    "tests": 791,
     "traits": [
       "Approver",
       "Channel",
@@ -78,7 +78,7 @@
     },
     "core": {
       "files": 12,
-      "lines": 7285,
+      "lines": 7305,
       "pub_fns": 104,
       "tests": 117,
       "traits": [],
@@ -206,10 +206,10 @@
       ]
     },
     "tools": {
-      "files": 32,
-      "lines": 15419,
-      "pub_fns": 88,
-      "tests": 199,
+      "files": 33,
+      "lines": 16361,
+      "pub_fns": 94,
+      "tests": 206,
       "traits": [
         "Approver",
         "Tool",
@@ -708,7 +708,7 @@
       "tests": 0
     },
     "core/config.rs": {
-      "lines": 2911,
+      "lines": 2931,
       "deps": [],
       "mods": [],
       "pub_fns": 10,
@@ -1398,7 +1398,7 @@
       "tests": 0
     },
     "tools/builtin_tests.rs": {
-      "lines": 1905,
+      "lines": 2200,
       "deps": [
         "core",
         "tools"
@@ -1407,7 +1407,7 @@
       "pub_fns": 0,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 71
+      "tests": 78
     },
     "tools/delegate.rs": {
       "lines": 59,
@@ -1437,14 +1437,15 @@
       "tests": 17
     },
     "tools/exec.rs": {
-      "lines": 321,
+      "lines": 736,
       "deps": [
         "tools"
       ],
       "mods": [],
-      "pub_fns": 1,
+      "pub_fns": 4,
       "pub_structs": [
         "RunCommand",
+        "RunCommands",
         "GetCurrentTime"
       ],
       "pub_traits": [],
@@ -1529,7 +1530,7 @@
       "tests": 0
     },
     "tools/mod.rs": {
-      "lines": 308,
+      "lines": 314,
       "deps": [],
       "mods": [
         "bcp_tools",
@@ -1548,6 +1549,7 @@
         "fs",
         "kb",
         "memory",
+        "persistent_shell",
         "registry_ext",
         "run_plugin",
         "security",
@@ -1619,6 +1621,18 @@
       "pub_traits": [],
       "tests": 14
     },
+    "tools/persistent_shell.rs": {
+      "lines": 225,
+      "deps": [],
+      "mods": [],
+      "pub_fns": 3,
+      "pub_structs": [
+        "ShellOutput",
+        "ShellFailure"
+      ],
+      "pub_traits": [],
+      "tests": 0
+    },
     "tools/registry.rs": {
       "lines": 490,
       "deps": [
@@ -1640,7 +1654,7 @@
       "tests": 8
     },
     "tools/registry_ext.rs": {
-      "lines": 338,
+      "lines": 339,
       "deps": [
         "api",
         "mcp",

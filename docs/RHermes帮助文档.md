@@ -11,8 +11,8 @@
 > | 已修正的偏差明细 | `docs/doc-code-audit-report.md` |
 >
 > 已知与现版的主要出入举例：
-> - 规模：v0.3.0 的「54+ 文件」→ 现 **118 个 `.rs` / 62,752 行**（v0.8.7，`wc -l` 口径，权威数字见 `docs/codegraph.md`）
-> - 工具：「内置工具仍为 17 个」→ 现 **38 个**（含 `kb_*` / Office / liteparse / BCP / `run_plugin`）
+> - 规模：v0.3.0 的「54+ 文件」→ 现 **119 个 `.rs` / 63,714 行**（v0.8.7，`wc -l` 口径，权威数字见 `docs/codegraph.md`）
+> - 工具：「内置工具仍为 17 个」→ 现 **39 个**（含 `kb_*` / Office / liteparse / BCP / `run_plugin`）
 > - Provider：v0.3.0 写「加权轮询」一度实为主 provider 优先；现版为 **多 Provider 平滑加权轮询 + 熔断**（`weight` 经 `[providers.<name>].weight` 可配）
 > - 本文未涵盖：`/learn` 知识库学习、Jev 判断层（D18）、Gateway 通道扩展
 
@@ -745,7 +745,7 @@ cache_ttl_secs = 600
 
 ## 15. 内置工具参考
 
-> ⚠️ **下表为 v0.3.0 的 17 个内置工具，已过时**。当前共 **38 个**面向模型的工具
+> ⚠️ **下表为 v0.3.0 的 17 个内置工具，已过时**。当前共 **39 个**面向模型的工具
 > （新增：`kb_*` 8 个 · Office `read/write_docx|excel` + `read/write_pptx` 6 个 · liteparse `parse_document`/`check_document_complexity`/`screenshot_document` 3 个 · BCP 4 个 · `run_plugin` 条件注册），
 > 完整清单见 `docs/architecture.md` §六。
 >

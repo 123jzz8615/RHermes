@@ -20,7 +20,7 @@
 | ⚡ **Token 省到极致** | 三段式 Context（Immutable Prefix + Append Log + Scratch），专为 DeepSeek 前缀缓存设计；压缩阈值 0.8、工具结果按工具分级截断 |
 | ⚖️ **Jev 判断层（D18）** | 高频结构化判断（记忆保存 / 技能巡检 / 修复可信度 / 学习反思 / 搜索预筛）接入 System One 决策模型——单次前向出校准概率，300ms 级；纯增益非硬依赖，失败自动回退启发式 |
 | 📚 **知识库学习模式** | `/learn` 一键进出：文档→知识图谱→引导式学习，带遗忘曲线复习（SM-2）、Bento 战绩面板、知识库导入导出，全通道可用 |
-| 🔧 **38 个内置工具** | 文件读写 / ripgrep 搜索 / PDF 解析 / Office 文档(Excel/Word/PPT) / 命令执行 / 子 Agent 委派 / 知识库 kb_* / Wasm 插件 / 上下文折叠四工具 / MCP 远程工具（热刷新 + resources 工具） |
+| 🔧 **39 个内置工具** | 文件读写 / ripgrep 搜索 / PDF 解析 / Office 文档(Excel/Word/PPT) / 命令执行 / 子 Agent 委派 / 知识库 kb_* / Wasm 插件 / 上下文折叠四工具 / MCP 远程工具（热刷新 + resources 工具） |
 | 🔌 **统一 Plugin 系统** | Plugin trait + PluginRouter：Extism Wasm 沙盒插件（host functions 权限网关）与 SKILL.md 技能插件同一入口 |
 | 🌐 **多渠道接入** | TUI 终端 / 微信个号 / 企业微信 / Telegram 稳定可用；QQ 已收尾（仅 gateway 模式，详见「渠道成熟度」） |
 | 🦾 **Provider 高可用** | 10 类 Provider + 熔断器（连续 3 次失败 / 30s 冷却）+ 主备自动切换，全走 OpenAI 兼容协议 |
@@ -102,7 +102,7 @@ TUI 里常用的新增命令：`/side <问题>` 旁路提问（带当前上下�
 [ProviderPool] ← DeepSeek→OpenAI→Ollama… 主 provider 优先，熔断了在备选间轮转
     ↓  ↓  ↓
 [ToolDispatcher]      [MemorySystem]       [SkillEngine]
-  38 个内置工具            SQLite+FTS5          Markdown Playbook
+  39 个内置工具            SQLite+FTS5          Markdown Playbook
   · 文件 read/write/glob   三层记忆              自动进化
   · search_content         跨会话检索            成功率统计
   · run_command            用户画像              Curator 淘汰归档
@@ -201,9 +201,9 @@ TYPESAFE_API_KEY=your-key        # 启用判断层才需要
 | 指标 | 值 |
 |------|:---|
 | 版本 | **v0.8.7**（2026-12-12 发布；v0.8.4–v0.8.7 tag 均已推送远端） |
-| 代码规模 | 118 个 `.rs` 文件（62,752 行，`src/` 目录 wc -l 口径；2026-12-29 统计） |
-| 内置工具 | 38 个（+ 条件注册 `run_plugin`、`wasm_*`、`mcp__*`） |
-| 测试 | 实测 782 个通过（780 lib 单测 + 2 kb_e2e 集成；另有 3 个 jev 集成测试默认 `#[ignore]`，需真实凭证） |
+| 代码规模 | 119 个 `.rs` 文件（63,714 行，`src/` 目录 wc -l 口径；2026-12-29 统计） |
+| 内置工具 | 39 个（+ 条件注册 `run_plugin`、`wasm_*`、`mcp__*`） |
+| 测试 | 实测 789 个通过（787 lib 单测 + 2 kb_e2e 集成；另有 3 个 jev 集成测试默认 `#[ignore]`，需真实凭证） |
 | 顶层模块 | 14 个目录 + `debug.rs` / `lib.rs` / `main.rs` |
 | 支持渠道 | TUI / 微信 / 企业微信 / Telegram / QQ（QQ 仅 gateway 模式） |
 | 可执行程序 | rhermes |
