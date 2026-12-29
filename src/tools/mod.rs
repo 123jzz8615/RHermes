@@ -1,6 +1,6 @@
 //! RHermes 工具系统
 //!
-//! 工具注册表 + 元数据模型 + 38 个内置工具实现 + 并行调度器。
+//! 工具注册表 + 元数据模型 + 39 个内置工具实现 + 并行调度器。
 
 pub use bcp_tools::*;
 pub use builtin::*;
@@ -37,6 +37,7 @@ mod exec;
 mod fs;
 mod kb;
 mod memory;
+mod persistent_shell;
 mod registry_ext;
 mod run_plugin;
 mod security;
@@ -134,6 +135,11 @@ pub const TOOL_GROUPS: &[ToolGroup] = &[
         label: "委派",
         keywords: &["委派", "delegate", "子任务"],
         tools: &["delegate_task"],
+    },
+    ToolGroup {
+        label: "批量命令",
+        keywords: &["批量", "batch", "run_commands"],
+        tools: &["run_commands"],
     },
     ToolGroup {
         label: "知识库",

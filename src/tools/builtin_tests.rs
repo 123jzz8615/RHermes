@@ -297,6 +297,301 @@ fn test_memory_truncate_by_section_counts_chars() {
     let _ = kept.as_bytes();
 }
 
+/// 项 3b：内置快路径——echo / pwd / cat 单文件命中；带元字符回落 shell
+#[tokio::test]
+async fn test_builtin_fast_path_hits_and_fallbacks() {
+    let dir = tempfile::tempdir().expect("创建临时目录失败");
+    let file = dir.path().join("fast.txt");
+    std::fs::write(&file, "fast-content\n").unwrap();
+    let path = file.to_string_lossy().to_string();
+
+    let tool = RunCommand::new(None);
+    let before = crate::tools::exec::builtin_fast_path_hits();
+
+    let echo = with_test_workspace(
+        dir.path(),
+        tool.execute(serde_json::json!({ "command": "echo hi there" })),
+    )
+    .await
+    .expect("echo 应成功");
+    assert_eq!(echo.trim(), "hi there", "echo 输出应正确: {echo:?}");
+
+    let pwd = with_test_workspace(
+        dir.path(),
+        tool.execute(serde_json::json!({ "command": "pwd" })),
+    )
+    .await
+    .expect("pwd 应成功");
+    assert!(
+        pwd.to_lowercase().contains(
+            &dir.path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_lowercase()
+        ),
+        "pwd 应输出工作目录: {pwd}"
+    );
+
+    let cat = with_test_workspace(
+        dir.path(),
+        tool.execute(serde_json::json!({ "command": format!("cat '{path}'") })),
+    )
+    .await;
+    // 带引号 → 元字符规则会回落 shell；不带引号时必须命中
+    let cat_plain = with_test_workspace(
+        dir.path(),
+        tool.execute(serde_json::json!({ "command": format!("cat {path}") })),
+    )
+    .await
+    .expect("cat 单文件应成功");
+    assert!(cat_plain.contains("fast-content"), "cat 应返回文件内容: {cat_plain}");
+    let _ = cat;
+
+    let after_hits = crate::tools::exec::builtin_fast_path_hits();
+    assert!(
+        after_hits >= before + 3,
+        "echo/pwd/cat 应命中内置快路径（+{}）",
+        after_hits - before
+    );
+
+    // 带管道 / 重定向 / 变量：一律回落真 shell（计数不变）
+    let hits_before_pipe = crate::tools::exec::builtin_fast_path_hits();
+    let piped = with_test_workspace(
+        dir.path(),
+        tool.execute(serde_json::json!({ "command": "echo piped | cat" })),
+    )
+    .await
+    .expect("管道命令应回落 shell 并成功");
+    assert!(piped.contains("piped"));
+    assert_eq!(
+        crate::tools::exec::builtin_fast_path_hits(),
+        hits_before_pipe,
+        "含元字符的命令不得走快路径"
+    );
+}
+
+/// 项 3b：`cat .env` 必须被拒（受保护文件；快路径与 shell 路径同口径）
+#[tokio::test]
+async fn test_builtin_fast_path_blocks_protected_file() {
+    let dir = tempfile::tempdir().expect("创建临时目录失败");
+    let err = with_test_workspace(
+        dir.path(),
+        RunCommand::new(None).execute(serde_json::json!({ "command": "cat .env" })),
+    )
+    .await
+    .expect_err("cat .env 必须被拒绝");
+    assert!(
+        err.to_string().contains("密钥文件"),
+        "应提示受保护文件: {err}"
+    );
+}
+
+/// 常驻 shell 是进程级单例：这三个测试必须串行（否则互相 reset 打断）
+static PERSIST_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 项 3a：常驻 shell 打开后，两条命令共享 cwd
+#[tokio::test]
+async fn test_persistent_shell_shares_cwd() {
+    let _serial = PERSIST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::tools::persistent_shell::reset_persistent_shell().await;
+    let base = tempfile::tempdir().expect("创建临时目录失败");
+    let ws = base.path().join("ws_a");
+    let target = base.path().join("ws_b");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    let tool = RunCommand::new(None).with_persistent(true);
+
+    #[cfg(windows)]
+    let set_dir = format!("cd /d \"{}\"", target.display());
+    #[cfg(windows)]
+    let get_dir = "cd";
+    #[cfg(not(windows))]
+    let set_dir = format!("cd \"{}\"", target.display());
+    #[cfg(not(windows))]
+    let get_dir = "pwd";
+
+    with_test_workspace(
+        &ws,
+        tool.execute(serde_json::json!({ "command": set_dir })),
+    )
+    .await
+    .expect("cd 应成功");
+
+    let out = with_test_workspace(
+        &ws,
+        tool.execute(serde_json::json!({ "command": get_dir })),
+    )
+    .await
+    .expect("pwd/cd 应成功");
+    assert!(
+        out.to_lowercase().contains("ws_b"),
+        "同一常驻 shell 内 cd 后应共享工作目录（期望 ws_b）: {out}"
+    );
+
+    crate::tools::persistent_shell::reset_persistent_shell().await;
+}
+
+/// 项 3a：常驻 shell 超时后被杀并重建，后续命令仍可用
+#[tokio::test]
+async fn test_persistent_shell_timeout_then_recovers() {
+    let _serial = PERSIST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::tools::persistent_shell::reset_persistent_shell().await;
+    let dir = tempfile::tempdir().expect("创建临时目录失败");
+    let tool = RunCommand::new(None).with_persistent(true);
+
+    #[cfg(windows)]
+    let slow = "ping -n 6 127.0.0.1";
+    #[cfg(not(windows))]
+    let slow = "sleep 5";
+
+    let start = std::time::Instant::now();
+    let err = with_test_workspace(
+        dir.path(),
+        tool.execute(serde_json::json!({ "command": slow, "timeout": 1 })),
+    )
+    .await
+    .expect_err("慢命令必须超时");
+    assert!(err.to_string().contains("命令超时"), "实际: {err}");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(3),
+        "超时应立即返回"
+    );
+
+    // 会话已重建：下一条命令正常
+    let out = with_test_workspace(
+        dir.path(),
+        tool.execute(serde_json::json!({ "command": "echo after-timeout" })),
+    )
+    .await
+    .expect("重建后的常驻 shell 应可用");
+    assert!(out.contains("after-timeout"), "实际: {out}");
+
+    crate::tools::persistent_shell::reset_persistent_shell().await;
+}
+
+/// 项 3a：默认关闭——`cd` 不跨命令保留（仍是一次性 spawn）
+#[tokio::test]
+async fn test_persistent_shell_off_by_default() {
+    let _serial = PERSIST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let base = tempfile::tempdir().expect("创建临时目录失败");
+    let ws = base.path().join("ws_a");
+    let target = base.path().join("ws_b");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    let tool = RunCommand::new(None); // 默认 persistent=false
+
+    #[cfg(windows)]
+    let set_dir = format!("cd /d \"{}\"", target.display());
+    #[cfg(windows)]
+    let get_dir = "cd";
+    #[cfg(not(windows))]
+    let set_dir = format!("cd \"{}\"", target.display());
+    #[cfg(not(windows))]
+    let get_dir = "pwd";
+
+    with_test_workspace(
+        &ws,
+        tool.execute(serde_json::json!({ "command": set_dir })),
+    )
+    .await
+    .expect("cd 应成功");
+
+    let out = with_test_workspace(
+        &ws,
+        tool.execute(serde_json::json!({ "command": get_dir })),
+    )
+    .await
+    .expect("pwd 应成功");
+    // 一次性 spawn：cwd 仍回到工作区 ws_a，不记得上一条 cd 到 ws_b
+    assert!(
+        !out.to_lowercase().contains("ws_b"),
+        "默认（非常驻）不应保留上一条 cd 的效果: {out}"
+    );
+}
+
+/// 项 4：run_commands 批量——index/exit_code 正确、输出截断生效
+#[tokio::test]
+async fn test_run_commands_batch_results_and_truncation() {
+    let dir = tempfile::tempdir().expect("创建临时目录失败");
+    let tool = RunCommands::new(None);
+
+    // 基本：两条命令（并行），index / exit_code / output 正确
+    let out = with_test_workspace(
+        dir.path(),
+        tool.execute(serde_json::json!({
+            "commands": ["echo one-alpha", "echo two-beta"]
+        })),
+    )
+    .await
+    .expect("批量执行应成功");
+    let parsed: serde_json::Value = serde_json::from_str(&out).expect("结果必须是 JSON");
+    let results = parsed["results"].as_array().expect("应有 results");
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["index"], 0);
+    assert_eq!(results[1]["index"], 1);
+    assert_eq!(results[0]["exit_code"], 0);
+    assert!(results[0]["output"]
+        .as_str()
+        .unwrap()
+        .contains("one-alpha"));
+    assert!(results[1]["output"]
+        .as_str()
+        .unwrap()
+        .contains("two-beta"));
+
+    // 退出码透传
+    #[cfg(windows)]
+    let fail_cmd = "exit /b 3";
+    #[cfg(not(windows))]
+    let fail_cmd = "exit 3";
+    let out = with_test_workspace(
+        dir.path(),
+        tool.execute(serde_json::json!({ "commands": [fail_cmd] })),
+    )
+    .await
+    .expect("批量执行应返回结果");
+    let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["results"][0]["exit_code"], 3, "退出码应透传: {out}");
+
+    // 输出截断（约 300 行 → 超 1800 字符，仅保留末尾）
+    #[cfg(windows)]
+    let long_cmd = "for /l %i in (1,1,300) do @echo line_%i";
+    #[cfg(not(windows))]
+    let long_cmd = "seq 1 300";
+    let out = with_test_workspace(
+        dir.path(),
+        tool.execute(serde_json::json!({ "commands": [long_cmd] })),
+    )
+    .await
+    .expect("批量执行应返回结果");
+    let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let item = &parsed["results"][0];
+    assert_eq!(item["truncated"], true, "长输出应被截断: {out}");
+    let text = item["output"].as_str().unwrap();
+    assert!(text.contains("已截断"), "应带截断标记");
+    assert!(text.contains("300"), "应保留末尾内容: {text}");
+}
+
+/// 项 4：批量里任一危险命令 → 整批拒绝（不能绕过安全检查）
+#[tokio::test]
+async fn test_run_commands_rejects_dangerous_command() {
+    let dir = tempfile::tempdir().expect("创建临时目录失败");
+    let err = with_test_workspace(
+        dir.path(),
+        RunCommands::new(None).execute(serde_json::json!({
+            "commands": ["echo ok", "rm -rf /"]
+        })),
+    )
+    .await
+    .expect_err("含危险命令必须整批拒绝");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("安全策略") || msg.contains("危险"),
+        "应命中安全检查: {msg}"
+    );
+}
+
 /// 项 1：孤儿管道——直接子进程退出后，后台孙进程仍占着 stdout，
 /// run_command 不能等到孙进程结束（旧 output() 会挂到超时）
 #[tokio::test]
@@ -1047,8 +1342,8 @@ fn test_search_content_parallel_safe() {
 #[test]
 fn test_builtin_registry() {
     let reg = builtin_registry(&crate::core::Config::default());
-    // 34 内置 + 4 个 BCP 上下文折叠工具（D23 P1）
-    assert_eq!(reg.len(), 38);
+    // 35 内置 + 4 个 BCP 上下文折叠工具（D23 P1）
+    assert_eq!(reg.len(), 39);
     assert!(reg.get("kb_create").is_some());
     assert!(reg.get("kb_append").is_some());
     assert!(reg.get("kb_graph").is_some());

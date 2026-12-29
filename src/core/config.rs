@@ -983,6 +983,14 @@ pub struct AgentConfig {
     #[serde(default = "default_command_require_confirm")]
     pub command_require_confirm: bool,
 
+    /// 是否使用常驻 shell 执行 run_command（默认 false = 每条命令一次性 spawn）
+    ///
+    /// 开启后连续命令共享工作目录/环境变量（省掉每次启动 shell 的开销）；
+    /// 超时或 shell 异常退出会自动杀掉并重建。语义差异：stderr 合并进 stdout、
+    /// 极简命令的内置快路径停用（cwd 由 shell 解释）。
+    #[serde(default = "default_persistent_shell")]
+    pub persistent_shell: bool,
+
     /// --- 护栏配置 ---
     /// 工具调用护栏总开关（默认 true）
     #[serde(default = "default_guardrails_enabled")]
@@ -1013,6 +1021,7 @@ impl Default for AgentConfig {
             workspace: String::new(),
             command_allowed_prefixes: Vec::new(),
             command_require_confirm: true,
+            persistent_shell: default_persistent_shell(),
             guardrails_enabled: default_guardrails_enabled(),
             guardrails_max_retries: default_guardrails_max_retries(),
             guardrails_storm_window_secs: default_guardrails_storm_window(),
@@ -1033,6 +1042,10 @@ fn default_memory_nudge_interval() -> u32 {
 }
 fn default_command_require_confirm() -> bool {
     true
+}
+
+fn default_persistent_shell() -> bool {
+    false
 }
 fn default_guardrails_enabled() -> bool {
     true
@@ -1706,6 +1719,12 @@ impl Config {
         s.push_str(&format!(
             "command_require_confirm = {}\n",
             d.agent.command_require_confirm
+        ));
+        s.push_str("# 是否使用常驻 shell（默认 false；开启后连续命令共享 cwd/环境变量，\n");
+        s.push_str("# 超时或 shell 异常会自动杀掉并重建；stderr 合并进 stdout）\n");
+        s.push_str(&format!(
+            "persistent_shell = {}\n",
+            d.agent.persistent_shell
         ));
         s.push_str("# 启动时把 uv/Node.js 预装到 home/bin，并加入 run_command 子进程 PATH\n");
         s.push_str("# 默认 false：需要联网下载，请在 rhermes init 向导里主动开启\n");
@@ -2484,6 +2503,7 @@ mod tests {
                 workspace: String::new(),
                 command_allowed_prefixes: Vec::new(),
                 command_require_confirm: true,
+                persistent_shell: false,
                 guardrails_enabled: true,
                 guardrails_max_retries: 3,
                 guardrails_storm_window_secs: 60,

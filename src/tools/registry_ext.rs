@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use crate::mcp::McpAdapterManager;
 
 use super::delegate::DelegateTask;
-use super::exec::{GetCurrentTime, RunCommand};
+use super::exec::{GetCurrentTime, RunCommand, RunCommands};
 use super::fs::{Glob, ReadFile, ReadPdf, SearchContent, WriteFile};
 use super::memory::Memory;
 use super::skill_tools::{RunSkill, SkillCreate, SkillList, SkillManage, SkillPatch, SkillSearch};
@@ -78,7 +78,8 @@ pub fn builtin_registry(config: &crate::core::Config) -> ToolRegistry {
         .register(SearchContent)
         .register(Glob)
         .register(WriteFile)
-        .register(RunCommand::new(command_proxy))
+        .register(RunCommand::new(command_proxy.clone()).with_persistent(config.agent.persistent_shell))
+        .register(RunCommands::new(command_proxy))
         .register(GetCurrentTime)
         .register(RunSkill)
         .register(SkillList)

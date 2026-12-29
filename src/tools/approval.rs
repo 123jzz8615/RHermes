@@ -102,7 +102,7 @@ pub fn builtin_tier(tool: &str) -> Option<RiskTier> {
         "web_search" | "web_fetch" => Some(RiskTier::Network),
 
         // ── 执行 / 委派 ──
-        "run_command" | "run_skill" | "delegate_task" => Some(RiskTier::Exec),
+        "run_command" | "run_commands" | "run_skill" | "delegate_task" => Some(RiskTier::Exec),
 
         _ => None,
     }
