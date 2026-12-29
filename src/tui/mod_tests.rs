@@ -1260,11 +1260,14 @@ fn test_palette_bare_slash_enter_completes_only() {
 #[test]
 fn test_palette_space_after_command_enter_completes_only() {
     let (mut app, mut rx) = test_router_app();
-    // 输入 "/me"（/m 有 /model 与 /memory 两个候选；/me 唯一匹配 → 自动补全为 /memory），
-    // 再敲空格（面板仍显示 /memory）
+    // 输入 "/me"（/m 有 /model 与 /memory 两个候选；/me 唯一匹配但不再自动改写，issue #3），
+    // Tab 显式补全为 /memory，再敲空格（面板仍显示 /memory）
     app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+    assert_eq!(app.composer.text(), "/me", "唯一匹配也不得抢跑改写输入");
+    assert_eq!(app.cmd_suggestions, vec!["/memory"]);
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     assert_eq!(app.composer.text(), "/memory");
     app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
     assert_eq!(app.composer.text(), "/memory ");
@@ -1274,6 +1277,107 @@ fn test_palette_space_after_command_enter_completes_only() {
     assert_eq!(app.composer.text(), "/memory", "命令后空格 + Enter 应只补全不提交");
     assert!(rx.try_recv().is_err(), "不应外发");
     assert!(app.input_history.is_empty());
+}
+
+#[test]
+fn test_typing_command_prefix_does_not_autocomplete() {
+    // issue #3：唯一匹配只高亮提示，不再抢跑改写输入
+    let (mut app, _rx) = test_router_app();
+    for ch in ['/', 'l'] {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    assert_eq!(app.composer.text(), "/l", "唯一匹配也不得抢跑改写输入");
+    assert_eq!(app.cmd_suggestions, vec!["/learn"]);
+    for ch in ['e', 'a'] {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    assert_eq!(app.composer.text(), "/lea", "续打不得拼出 /learnea");
+    assert_eq!(app.cmd_suggestions, vec!["/learn"]);
+}
+
+#[test]
+fn test_tab_completion_cycles_all_candidates() {
+    // issue #3：补全首项后候选列表不得收缩，Tab 应能循环切换全部候选
+    let (mut app, _rx) = test_router_app();
+    for ch in ['/', 's'] {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    assert_eq!(app.composer.text(), "/s");
+    assert_eq!(
+        app.cmd_suggestions,
+        vec!["/skill", "/stop", "/summary", "/side"]
+    );
+    for want in ["/skill", "/stop", "/summary", "/side", "/skill"] {
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(app.composer.text(), want);
+    }
+}
+
+#[test]
+fn test_submit_typo_command_is_blocked_with_suggestion() {
+    // issue #3：手误 /lern 与粘连拼写 /learnern 都必须本地拦截，不外发
+    for (input, expect) in [("/lern", "/learn"), ("/learnern", "/learn")] {
+        let (mut app, mut rx) = test_router_app();
+        app.composer.set_text(input);
+        submit(&mut app);
+        assert!(rx.try_recv().is_err(), "{input} 不应外发到模型");
+        let last = app.messages.last().expect("应有未知命令提示");
+        assert!(last.content.contains("未知命令"), "got: {}", last.content);
+        assert!(
+            last.content.contains(expect),
+            "{input} 应建议 {expect}，got: {}",
+            last.content
+        );
+        assert_eq!(app.composer.text(), input, "输入应保留便于修正");
+    }
+}
+
+#[test]
+fn test_start_new_session_resets_counts_but_keeps_runtime_fields() {
+    // issue #2：/new 只清会话级计数，model / mode / balance_cny 必须保留
+    let mut app = test_app();
+    app.stats.model = "deepseek-v4.1-flash-1214".into();
+    app.stats.mode = "docker".into();
+    app.stats.balance_cny = 12.34;
+    app.stats.round_cost_cny = 0.5;
+    app.stats.total_cost_cny = 1.5;
+    app.stats.cache_hit_rate = 30.0;
+    app.stats.input_tokens = 100;
+    app.stats.output_tokens = 20;
+    app.stats.cache_hit_tokens = 30;
+    app.stats.cache_miss_tokens = 70;
+    app.stats.routed_model = "glm-4.7-flash".into();
+    app.stats.last_latency_ms = 123;
+
+    app.start_new_session();
+
+    assert_eq!(app.stats.model, "deepseek-v4.1-flash-1214");
+    assert_eq!(app.stats.mode, "docker");
+    assert_eq!(app.stats.balance_cny, 12.34);
+    assert_eq!(app.stats.round_cost_cny, 0.0);
+    assert_eq!(app.stats.total_cost_cny, 0.0);
+    assert_eq!(app.stats.cache_hit_rate, 0.0);
+    assert_eq!(app.stats.input_tokens, 0);
+    assert_eq!(app.stats.output_tokens, 0);
+    assert_eq!(app.stats.cache_hit_tokens, 0);
+    assert_eq!(app.stats.cache_miss_tokens, 0);
+    assert!(app.stats.routed_model.is_empty());
+    assert_eq!(app.stats.last_latency_ms, 0);
+    assert!(app.messages.is_empty());
+}
+
+#[test]
+fn test_visible_window_keeps_short_blocks_after_first_visible() {
+    // issue #4：首块进入视口后，后续短块不得再被 skip_remain 吞掉
+    // 高度 [20,3,3,3,8]、skip=15 → 首块裁 15 行，其余 4 块全部可见
+    assert_eq!(views::visible_window(&[20, 3, 3, 3, 8], 15), (0, 15));
+    // 整块跳过：12+3+3=18 → 从第 3 块（下标 3）开始，无首块裁剪
+    assert_eq!(views::visible_window(&[12, 3, 3, 5, 4], 18), (3, 0));
+    // 跳过 2 整块、第 3 块裁 2 行；其后 h=1 的短块同样可见
+    assert_eq!(views::visible_window(&[5, 5, 6, 1, 2], 12), (2, 2));
+    // 边界：空列表 / 全部跳过
+    assert_eq!(views::visible_window(&[], 0), (0, 0));
+    assert_eq!(views::visible_window(&[2, 2], 9), (2, 0));
 }
 
 #[test]

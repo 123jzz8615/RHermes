@@ -309,7 +309,8 @@ impl App {
         // ---- 计算总高度，确定滚动偏移 ----
         let visible_height = inner.height.max(3) as usize;
         // 每条 = prefix(1) + content_rows + 空行分隔(1)
-        let total_rows: usize = blocks.iter().map(|b| 1 + b.content_rows + 1).sum();
+        let heights: Vec<usize> = blocks.iter().map(|b| 1 + b.content_rows + 1).collect();
+        let total_rows: usize = heights.iter().sum();
 
         // 滚动偏移：scroll_offset = 距底部行数（0 = 贴底显示最新，底部锚定）。
         // 把 clamp 后的值写回 scroll_offset，否则 PageUp 连按会让内部偏移无限增大，
@@ -327,18 +328,8 @@ impl App {
         // ---- 底部锚定视口：窗口 = [total - visible - scroll, total - scroll) ----
         // 从最旧端跳过 skip_from_top 行；scroll=0 → 跳过 (total-visible) → 显示最新
         let skip_from_top = total_rows.saturating_sub(visible_height + scroll);
-        let mut skip_remain = skip_from_top;
-        let mut visible_blocks: Vec<&MsgBlock> = Vec::new();
-        for b in blocks.iter() {
-            let h = 1 + b.content_rows + 1;
-            if skip_remain >= h {
-                skip_remain -= h;
-                continue;
-            }
-            visible_blocks.push(b);
-        }
-        // 首块顶部被窗口上边界裁掉的行数（prefix 行 + 若干内容行）
-        let first_skip = skip_remain as u16;
+        let (first_visible, first_skip) = visible_window(&heights, skip_from_top);
+        let visible_blocks: Vec<&MsgBlock> = blocks.iter().skip(first_visible).collect();
 
         // ---- 逐块渲染到 inner ----
         let mut y_pos = 0u16;
@@ -696,6 +687,29 @@ impl App {
         let bar = Paragraph::new(Text::from(lines))
             .block(block)
             .style(Style::default().bg(self.theme.c.panel_bg));
+        // 先清背景再画弹窗：否则空闲单元格会透出底层状态栏/输入栏的文字（issue #3 透字）
+        frame.render_widget(Clear, popup_area);
         frame.render_widget(bar, popup_area);
     }
+}
+
+/// 计算底部锚定视口下第一个可见块的下标，以及该块顶部应裁掉的行数。
+///
+/// `heights` 是每个消息块的视觉高度，`skip_from_top` 是从最旧端要跳过的行数。
+/// 只有尚未选中任何可见块时才允许整块跳过；一旦某块进入视口，就锁定首块
+/// 顶部裁剪量 `first_skip`，其后所有块无条件可见（由渲染循环按视口高度截断）。
+///
+/// issue #4：原实现在首块入列后仍保留 `skip_remain`，后续高度 ≤ 残留值的
+/// 短消息会被整块跳过而静默消失，同时 `first_skip` 也被扣小导致顶部回弹。
+pub(super) fn visible_window(heights: &[usize], skip_from_top: usize) -> (usize, u16) {
+    let mut skip_remain = skip_from_top;
+    for (i, h) in heights.iter().enumerate() {
+        if skip_remain >= *h {
+            skip_remain -= *h;
+            continue;
+        }
+        return (i, skip_remain as u16);
+    }
+    // 全部块都被跳完（极端：总高度不足视口等）：从末尾起，无首块裁剪
+    (heights.len(), 0)
 }

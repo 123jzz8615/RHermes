@@ -46,8 +46,8 @@ pub struct CommandEntry {
 pub enum LookupResult {
     /// 命中本地命令名（是否真的本地处理还取决于参数形态，见模块注释）
     Local,
-    /// 命中 Router 转发命令（保持旧白名单 starts_with 语义，
-    /// 因此 "/model set x"、"/learn list"、甚至 "/modelxyz" 都归此类）
+    /// 命中 Router 转发命令（精确匹配，或「命令名 + 空白 + 参数」形态，
+    /// 如 "/model set x"、"/learn list"；"/modelxyz" 这类粘连拼写不归此类）
     Router,
     /// 未命中任何命令；附带相近命令建议（普通文本输入时为空）
     UnknownWithSuggestions(Vec<&'static str>),
@@ -261,8 +261,8 @@ const LOCAL_ARGS_COMMANDS: &[&str] = &[
 ];
 
 /// 解析输入的命令类别：
-/// ① 精确匹配（命令名/别名）优先 → ② Router 命令前缀形态（旧白名单
-/// starts_with 语义）→ ③ 本地命令 + 参数形态 → ④ 未命中给相近命令建议
+/// ① 精确匹配（命令名/别名）优先 → ② Router 命令「命令 + 空白 + 参数」形态
+/// → ③ 本地命令 + 参数形态 → ④ 未命中给相近命令建议（前缀/包含/编辑距离）
 pub fn lookup(input: &str) -> LookupResult {
     let input = input.trim();
 
@@ -277,16 +277,22 @@ pub fn lookup(input: &str) -> LookupResult {
         };
     }
 
-    // 2) Router 命令的前缀形态（保持旧白名单 starts_with 语义）
+    // 2) Router 命令的「命令 + 空白 + 参数」形态。
+    //    issue #3：原实现是裸 starts_with，"/learnern"、"/modelxyz" 这类拼写错误
+    //    粘连命令名后会被当成 Router 命令直接外发给模型；现在要求命令名后必须是
+    //    空白（ASCII 空格或全角空格），与本地命令的 is_command_with_args 对齐。
     if REGISTRY
         .iter()
-        .any(|e| e.source == CommandSource::Router && input.starts_with(e.name))
+        .any(|e| e.source == CommandSource::Router && is_command_with_args(input, e.name))
     {
         return LookupResult::Router;
     }
 
     // 3) 本地命令 + 参数形态（如 "/note xxx"、"/config set k v"、"/回忆　xxx"）
-    if is_local_with_args(input) {
+    if LOCAL_ARGS_COMMANDS
+        .iter()
+        .any(|c| is_command_with_args(input, c))
+    {
         return LookupResult::Local;
     }
 
@@ -294,19 +300,18 @@ pub fn lookup(input: &str) -> LookupResult {
     LookupResult::UnknownWithSuggestions(suggest_for(input))
 }
 
-/// 是否为「本地命令 + 参数」形态（参数与命令间用 ASCII 空格或全角空格分隔）
-fn is_local_with_args(input: &str) -> bool {
-    LOCAL_ARGS_COMMANDS.iter().any(|c| {
-        input.len() > c.len()
-            && input.starts_with(c)
-            && input[c.len()..].starts_with([' ', '\u{3000}'])
-    })
+/// 是否为「命令名 + 参数」形态（参数与命令间用 ASCII 空格或全角空格分隔）
+fn is_command_with_args(input: &str, name: &str) -> bool {
+    input.len() > name.len()
+        && input.starts_with(name)
+        && input[name.len()..].starts_with([' ', '\u{3000}'])
 }
 
 /// 为未命中的输入找相近命令：
 /// ① 输入是命令名/别名的前缀（打字中途）→ 前缀匹配；
 /// ② 命令名是输入的前缀（疑似多打字，如 /notebook → /note）或包含关键词
-///    （对齐旧补全的 contains 回退）。
+///    （对齐旧补全的 contains 回退）；
+/// ③ 编辑距离兜底（手误容错：/lern → /learn、/hlep → /help、/sumary → /summary）。
 /// 非 `/` 开头的普通文本返回空（不拦截普通消息）。
 fn suggest_for(input: &str) -> Vec<&'static str> {
     if !input.starts_with('/') {
@@ -335,7 +340,62 @@ fn suggest_for(input: &str) -> Vec<&'static str> {
             out.push(entry.name);
         }
     }
+    if !out.is_empty() {
+        return out;
+    }
+
+    // ③ 编辑距离兜底：只看首个词（忽略可能的参数尾巴），按去 '/' 的命令名比较。
+    //    长度门槛：输入与候选命令名都至少 3 个字符，避免短输入误伤
+    //    （"/xyz" 这类完全无关的输入不会给出建议，保持旧兜底外发语义）。
+    let token = lower.split_whitespace().next().unwrap_or("");
+    let typed = token.trim_start_matches('/');
+    if typed.chars().count() < 3 {
+        return out;
+    }
+    const MAX_EDIT_DIST: usize = 2;
+    let mut scored: Vec<(usize, &'static str)> = REGISTRY
+        .iter()
+        .filter_map(|e| {
+            let cand = e.name.trim_start_matches('/');
+            if cand.chars().count() < 3 {
+                return None;
+            }
+            let d = edit_distance(typed, cand);
+            (d <= MAX_EDIT_DIST).then_some((d, e.name))
+        })
+        .collect();
+    // 距离近的在前；同距离按命令名排序，保证建议顺序稳定
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    out.extend(scored.into_iter().map(|(_, name)| name));
     out
+}
+
+/// Damerau-Levenshtein 编辑距离（插入/删除/替换/相邻换位均计 1），按字符比较。
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let (n, m) = (a.len(), b.len());
+    let mut d = vec![vec![0usize; m + 1]; n + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            // 相邻换位（如 hlep → help）
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = best;
+        }
+    }
+    d[n][m]
 }
 
 /// 按前缀过滤命令（精确匹配优先，其余按前缀匹配；含别名命中）。
@@ -411,13 +471,58 @@ mod tests {
     }
 
     #[test]
-    fn test_lookup_router_prefix_keeps_whitelist_semantics() {
+    fn test_lookup_router_prefix_requires_space_boundary() {
         assert_eq!(lookup("/model set glm-4.7"), LookupResult::Router);
         assert_eq!(lookup("/learn list"), LookupResult::Router);
         assert_eq!(lookup("/learn 知识库名 主题"), LookupResult::Router);
-        // 旧白名单为 starts_with：扩展名粘连也归 Router（保持原语义）
-        assert_eq!(lookup("/stopx"), LookupResult::Router);
-        assert_eq!(lookup("/总结！"), LookupResult::Router);
+        // issue #3：命令名后无空白边界 → 不再按 Router 放行，落回未知命令（带建议）
+        assert!(matches!(
+            lookup("/stopx"),
+            LookupResult::UnknownWithSuggestions(s) if s.contains(&"/stop")
+        ));
+        assert!(matches!(
+            lookup("/learnern"),
+            LookupResult::UnknownWithSuggestions(s) if s.contains(&"/learn")
+        ));
+        assert!(matches!(
+            lookup("/modelxyz"),
+            LookupResult::UnknownWithSuggestions(s) if s.contains(&"/model")
+        ));
+        assert!(matches!(
+            lookup("/总结！"),
+            LookupResult::UnknownWithSuggestions(_)
+        ));
+        // 全角空格分隔仍按 Router 参数形态处理
+        assert_eq!(lookup("/model　set glm-4.7"), LookupResult::Router);
+    }
+
+    #[test]
+    fn test_lookup_typo_commands_get_edit_distance_suggestions() {
+        // issue #3：常见手误由编辑距离兜底拦下（不再直接外发给模型）
+        for (input, expect) in [
+            ("/lern", "/learn"),
+            ("/hlep", "/help"),
+            ("/sumary", "/summary"),
+            ("/quitt", "/quit"),
+            ("/confg", "/config"),
+        ] {
+            match lookup(input) {
+                LookupResult::UnknownWithSuggestions(s) => {
+                    assert!(s.contains(&expect), "{input} 应建议 {expect}，实际 {s:?}")
+                }
+                other => panic!("{input} 期望未知命令+建议，实际 {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_edit_distance_damerau() {
+        assert_eq!(edit_distance("learn", "learn"), 0);
+        assert_eq!(edit_distance("lern", "learn"), 1);
+        assert_eq!(edit_distance("hlep", "help"), 1); // 相邻换位计 1
+        assert_eq!(edit_distance("sumary", "summary"), 1);
+        assert_eq!(edit_distance("xyz", "learn"), 5);
+        assert_eq!(edit_distance("", "abc"), 3);
     }
 
     #[test]
