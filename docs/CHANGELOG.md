@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### 合并
+- **并入 master 的 TUI 评测修复（2026-12-29 `40c88ac`）**：`fca4302`（视口吞消息 / `/new` 重置模型 / 命令补全与拦截）经 merge commit 合入本分支，冲突 7 个全为文档统计行（代码 `src/tui/*` 与 `src/tools/*` 无交集，自动合并）；合并后 `cargo test` 796 passed / 3 ignored、零警告，统计按实测重算（119 文件 / 63,946 行 / 39 内置工具）。
 - **三线合并（2026-12-28）**：`sophisticated-marlin`（审批分级 / hooks / Secrets / 记忆改造 / TUI 排队+审批弹窗+Side Chat / S1 注入修复）先后合并 `master`（Office 与截图写入原子替换）与 `minimum-beetle`（builtin/tui 拆分、毒锁恢复、thiserror、依赖收敛），均为 merge commit、未改写历史。冲突 10 个：合并 master 时 7 个文档计数（AGENTS / CLAUDE / FEATURES / README / architecture / codegraph.{md,json}，取本线数值后统一重算）+ 合并 minimum-beetle 时 `README.md`（两线未发布亮点并列）与 `tools/builtin.rs`、`tui/mod.rs`（以拆分结构为准，本线逻辑逐块移植进 11 个工具域模块 / 6 个 TUI 域模块）。合并后 `cargo test` 760 passed / 3 ignored（本线 750 + master 10；minimum-beetle 为纯重构、测试数不变），`cargo build --all-targets` 零警告；`docs/codegraph.{md,json}` 重新生成（118 文件 / 61,225 行）。
 
 ### 重构
