@@ -25,15 +25,30 @@ use std::path::Path;
 use crate::core::{Config, McpServerConfig};
 
 /// 导入标准 JSON 配置文件
-pub fn import_from_file(json_path: &str, config_path: &Path, force: bool) -> Result<(), String> {
+///
+/// `dry_run = true`：只打印将要导入/覆盖的 Server 与备份目标，不落盘。
+pub fn import_from_file(
+    json_path: &str,
+    config_path: &Path,
+    force: bool,
+    dry_run: bool,
+) -> Result<(), String> {
     let content = std::fs::read_to_string(json_path).map_err(|e| format!("读取文件失败: {e}"))?;
-    parse_and_import(&content, config_path, force)
+    parse_and_import(&content, config_path, force, dry_run)
 }
 
 /// 交互式粘贴 JSON 配置
 ///
 /// 用系统编辑器（记事本/vim）打开临时文件，用户粘贴 JSON 后保存即可。
-pub fn import_interactive(config_path: &Path, force: bool) -> Result<(), String> {
+pub fn import_interactive(config_path: &Path, force: bool, dry_run: bool) -> Result<(), String> {
+    if dry_run {
+        println!("ℹ 交互粘贴模式不支持 --dry-run；请改用 `rhermes mcp import <file> --dry-run`");
+        return Ok(());
+    }
+    import_interactive_inner(config_path, force)
+}
+
+fn import_interactive_inner(config_path: &Path, force: bool) -> Result<(), String> {
     println!("┌────────────────────────────────────────────┐");
     println!("│     📥 MCP 配置粘贴导入                      │");
     println!("├────────────────────────────────────────────┤");
@@ -73,7 +88,7 @@ pub fn import_interactive(config_path: &Path, force: bool) -> Result<(), String>
         return Err("内容未修改或为空".into());
     }
 
-    parse_and_import(trimmed, config_path, force)
+    parse_and_import(trimmed, config_path, force, false)
 }
 
 /// 跨平台打开系统编辑器
@@ -103,7 +118,7 @@ fn open_editor(path: &Path) -> Result<(), String> {
 }
 
 /// 解析 JSON 内容并导入到配置
-fn parse_and_import(content: &str, config_path: &Path, force: bool) -> Result<(), String> {
+fn parse_and_import(content: &str, config_path: &Path, force: bool, dry_run: bool) -> Result<(), String> {
     let json: serde_json::Value =
         serde_json::from_str(content).map_err(|e| format!("JSON 解析失败: {e}"))?;
 
@@ -153,6 +168,36 @@ fn parse_and_import(content: &str, config_path: &Path, force: bool) -> Result<()
 
     if !imported.is_empty() || !overwritten.is_empty() {
         config.mcp.enabled = true;
+    }
+
+    if dry_run {
+        println!();
+        println!("🔍 mcp import --dry-run（不会写入任何文件）");
+        for name in &imported {
+            println!("  + 将导入 Server: {name}");
+        }
+        for name in &overwritten {
+            println!("  ~ 将覆盖 Server: {name}");
+        }
+        for name in &skipped {
+            println!("  ⏭ 跳过: {name}");
+        }
+        println!("  将写入配置: {}", config_path.display());
+        if config_path.exists() {
+            println!(
+                "  覆盖前备份 → {}",
+                crate::install_ops::next_backup_path(config_path).display()
+            );
+        }
+        println!("  （dry-run：未做任何修改）");
+        return Ok(());
+    }
+
+    // 覆盖已有配置前先备份（<path>.bak / .bak.N）
+    if let Some(backup) = crate::install_ops::backup_before_write(config_path)
+        .map_err(|e| format!("备份配置失败: {e}"))?
+    {
+        println!("ℹ 已备份原配置 → {}", backup.display());
     }
     config
         .save(config_path)
@@ -328,4 +373,128 @@ mod tests {
         }
         Ok(())
     }
+
+    fn servers_json(path: &std::path::Path) {
+        std::fs::write(
+            path,
+            r#"{"mcpServers":{
+                "alpha":{"command":"npx","args":["-y","alpha-server"]},
+                "beta":{"command":"npx","args":["-y","beta-server"]}
+            }}"#,
+        )
+        .unwrap();
+    }
+
+    /// mcp import --dry-run：不创建/不改动配置文件
+    #[test]
+    fn test_import_dry_run_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let json = dir.path().join("servers.json");
+        servers_json(&json);
+        let config_path = dir.path().join("config.toml");
+
+        import_from_file(json.to_str().unwrap(), &config_path, false, true).unwrap();
+        assert!(!config_path.exists(), "dry-run 不得创建配置文件");
+
+        std::fs::write(&config_path, "# 用户自己的配置
+[api]
+model = \"mine\"
+").unwrap();
+        let before = std::fs::read_to_string(&config_path).unwrap();
+        import_from_file(json.to_str().unwrap(), &config_path, false, true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            before,
+            "dry-run 不得修改已有配置"
+        );
+        assert!(!dir.path().join("config.toml.bak").exists());
+    }
+
+    /// 真实导入：覆盖前生成备份，且导入内容正确
+    #[test]
+    fn test_import_backs_up_before_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let json = dir.path().join("servers.json");
+        servers_json(&json);
+        let config_path = dir.path().join("config.toml");
+
+        Config::default().save(&config_path).unwrap();
+        let before = std::fs::read_to_string(&config_path).unwrap();
+
+        import_from_file(json.to_str().unwrap(), &config_path, false, false).unwrap();
+
+        let backup = dir.path().join("config.toml.bak");
+        assert!(backup.exists(), "覆盖前应生成 .bak 备份");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), before);
+
+        let cfg = Config::load(&config_path).unwrap();
+        assert!(cfg.mcp.servers.contains_key("alpha"));
+        assert!(cfg.mcp.servers.contains_key("beta"));
+        assert!(cfg.mcp.enabled);
+    }
+
+    /// mcp remove：只移除指定条目，不碰其它 Server；dry-run 不改文件
+    #[test]
+    fn test_remove_only_target_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let json = dir.path().join("servers.json");
+        servers_json(&json);
+        let config_path = dir.path().join("config.toml");
+        import_from_file(json.to_str().unwrap(), &config_path, false, false).unwrap();
+
+        remove_mcp_server(&config_path, "alpha", true).unwrap();
+        let cfg = Config::load(&config_path).unwrap();
+        assert!(cfg.mcp.servers.contains_key("alpha"), "dry-run 不得删除");
+
+        remove_mcp_server(&config_path, "alpha", false).unwrap();
+        let cfg = Config::load(&config_path).unwrap();
+        assert!(!cfg.mcp.servers.contains_key("alpha"));
+        assert!(
+            cfg.mcp.servers.contains_key("beta"),
+            "不应删除不属于本次移除的其它 Server"
+        );
+        let has_backup = std::fs::read_dir(dir.path()).unwrap().any(|e| {
+            e.ok()
+                .map(|e| e.file_name().to_string_lossy().starts_with("config.toml.bak"))
+                .unwrap_or(false)
+        });
+        assert!(has_backup, "删除写回前应备份配置");
+    }
+}
+
+/// 删除某个 MCP Server（只移除指定条目，不动其它 Server / 其它配置）
+///
+/// - `dry_run = true`：只打印将删除的条目与备份目标，不落盘
+/// - 写入前备份 config.toml
+pub fn remove_mcp_server(config_path: &Path, name: &str, dry_run: bool) -> Result<(), String> {
+    let mut config = Config::load(config_path)
+        .map_err(|e| format!("配置加载失败: {e}"))?;
+    if !config.mcp.servers.contains_key(name) {
+        println!("⚠ 未找到 MCP Server「{name}」");
+        return Ok(());
+    }
+    if dry_run {
+        println!("🔍 mcp remove --dry-run（不会写入任何文件）");
+        println!("  将删除 Server: {name}（其它 Server 与配置保持不变）");
+        println!("  将写入配置: {}", config_path.display());
+        if config_path.exists() {
+            println!(
+                "  覆盖前备份 → {}",
+                crate::install_ops::next_backup_path(config_path).display()
+            );
+        }
+        println!("  （dry-run：未做任何修改）");
+        return Ok(());
+    }
+    config.mcp.servers.remove(name);
+    if let Some(backup) = crate::install_ops::backup_before_write(config_path)
+        .map_err(|e| format!("备份配置失败: {e}"))?
+    {
+        println!("ℹ 已备份原配置 → {}", backup.display());
+    }
+    config
+        .save(config_path)
+        .map_err(|e| format!("保存配置失败: {e}"))?;
+    println!("✅ 已删除 MCP Server「{name}」");
+    Ok(())
 }

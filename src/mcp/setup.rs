@@ -67,6 +67,7 @@ pub fn run_mcp_setup(config_path: &Path) -> Result<(), String> {
     if !enabled {
         config.mcp.enabled = false;
         config.mcp.servers.clear();
+        crate::install_ops::backup_and_report(config_path).map_err(|e| format!("备份配置失败: {e}"))?;
         config
             .save(config_path)
             .map_err(|e| format!("保存配置失败: {e}"))?;
@@ -208,6 +209,7 @@ pub fn run_mcp_setup(config_path: &Path) -> Result<(), String> {
     config.mcp.enabled = enabled;
     config.mcp.servers = servers;
 
+    crate::install_ops::backup_and_report(config_path).map_err(|e| format!("备份配置失败: {e}"))?;
     config
         .save(config_path)
         .map_err(|e| format!("保存配置失败: {e}"))?;

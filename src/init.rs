@@ -541,6 +541,15 @@ pub fn run_init() -> Result<(), Box<dyn std::error::Error>> {
 
     let config_path = path_mgr.config_path();
 
+    // 可逆性：覆盖已有配置/.env 前自动备份（<path>.bak / .bak.N）
+    let env_path = config_path.parent().unwrap_or(Path::new(".")).join(".env");
+    if let Err(e) = crate::install_ops::backup_and_report(&config_path)
+        .and_then(|_| crate::install_ops::backup_and_report(&env_path))
+    {
+        eprintln!("❌ 备份失败: {e}");
+        return Err(e.into());
+    }
+
     if let Err(e) = config.save(&config_path) {
         eprintln!("❌ 配置保存失败: {e}");
         return Err(e.into());
@@ -867,6 +876,10 @@ fn run_init_skip_provider(
     };
 
     let config_path = path_mgr.config_path();
+    if let Err(e) = crate::install_ops::backup_and_report(&config_path) {
+        eprintln!("❌ 备份失败: {e}");
+        return Err(e.into());
+    }
     if let Err(e) = config.save(&config_path) {
         eprintln!("❌ 配置保存失败: {e}");
         return Err(e.into());

@@ -13,6 +13,7 @@ pub mod debug;
 pub mod acp;
 pub mod gateway;
 pub mod init;
+pub mod install_ops;
 pub mod judge;
 pub mod knowledge;
 pub mod mcp;
@@ -170,8 +171,15 @@ pub struct Cli {
 /// 通用子命令集（rhermes 主 bin 可用）
 #[derive(Subcommand)]
 pub enum CommonCommands {
-    /// ⚙️ 交互式初始化向导（API Key / 模型）
-    Init,
+    /// ⚙️ 交互式初始化向导（API Key / 模型）；支持 --dry-run 与 --uninstall
+    Init {
+        /// 只打印将写入/备份哪些文件，不落盘（退出码 0）
+        #[arg(long)]
+        dry_run: bool,
+        /// 卸载：删除 rhermes init 生成的文件（config.toml / .env），保留数据目录与用户自有内容
+        #[arg(long)]
+        uninstall: bool,
+    },
     /// 🔍 调试工具
     Debug {
         #[command(subcommand)]
@@ -241,10 +249,13 @@ pub enum McpCommand {
     Setup,
     /// 📋 列出已配置的 MCP Server
     List,
-    /// ❌ 删除指定 MCP Server
+    /// ❌ 删除指定 MCP Server（只移除该条目；写入前自动备份配置）
     Remove {
         /// MCP Server 名称
         name: String,
+        /// 只打印将删除的条目与备份目标，不落盘
+        #[arg(long)]
+        dry_run: bool,
     },
     /// 🧰 作为 MCP server 运行（stdio JSON-RPC，向客户端暴露只读工具子集）
     Serve,
@@ -255,6 +266,9 @@ pub enum McpCommand {
         /// 覆盖已存在的同名 Server（默认跳过）
         #[arg(long)]
         force: bool,
+        /// 只打印将导入/覆盖的 Server 与备份目标，不落盘
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -357,10 +371,31 @@ async fn handle_common_command(
     _resume: bool,
 ) {
     match cmd {
-        CommonCommands::Init => {
-            if let Err(e) = init::run_init() {
-                eprintln!("[RHermes] 初始化失败: {e}");
-                std::process::exit(1);
+        CommonCommands::Init { dry_run, uninstall } => {
+            let config_dir = config_path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf();
+            if uninstall {
+                // 卸载：只删我方生成/管理的文件；数据目录与用户自有内容保留
+                if let Err(e) = crate::install_ops::run_init_uninstall(&config_dir, dry_run) {
+                    eprintln!("[RHermes] 卸载失败: {e}");
+                    std::process::exit(1);
+                }
+            } else if dry_run {
+                // dry-run：只打印计划，不进入交互向导、不联网、不落盘
+                println!("🔍 init --dry-run（不会写入任何文件）");
+                let data_root = crate::core::PathManager::detect().data_root().to_path_buf();
+                for line in crate::install_ops::plan_init_write(config_path, &data_root) {
+                    println!("  {line}");
+                }
+                println!("  将创建的配置段：api / providers / request / memory / approval / hooks 等（22 段模板）");
+                println!("  （dry-run：未做任何修改）");
+            } else {
+                if let Err(e) = init::run_init() {
+                    eprintln!("[RHermes] 初始化失败: {e}");
+                    std::process::exit(1);
+                }
             }
         }
         CommonCommands::Acp => {
@@ -467,34 +502,27 @@ async fn handle_common_command(
                     }
                 }
             }
-            McpCommand::Remove { name } => {
-                let mut config = Config::load(config_path)
-                    .map_err(|e| {
-                        eprintln!("[RHermes] 配置加载失败: {e}");
-                        std::process::exit(1);
-                    })
-                    .ok();
-                if let Some(ref mut cfg) = config {
-                    if cfg.mcp.servers.remove(&name).is_some() {
-                        if let Err(e) = cfg.save(config_path) {
-                            eprintln!("[RHermes] 保存配置失败: {e}");
-                            std::process::exit(1);
-                        }
-                        println!("✅ 已删除 MCP Server「{name}」");
-                    } else {
-                        println!("⚠ 未找到 MCP Server「{name}」");
-                    }
+            McpCommand::Remove { name, dry_run } => {
+                if let Err(e) =
+                    crate::mcp::import::remove_mcp_server(config_path, &name, dry_run)
+                {
+                    eprintln!("[RHermes] 删除 MCP Server 失败: {e}");
+                    std::process::exit(1);
                 }
             }
-            McpCommand::Import { path, force } => match path {
+            McpCommand::Import { path, force, dry_run } => match path {
                 Some(p) => {
-                    if let Err(e) = crate::mcp::import::import_from_file(&p, config_path, force) {
+                    if let Err(e) =
+                        crate::mcp::import::import_from_file(&p, config_path, force, dry_run)
+                    {
                         eprintln!("[RHermes] MCP 导入失败: {e}");
                         std::process::exit(1);
                     }
                 }
                 None => {
-                    if let Err(e) = crate::mcp::import::import_interactive(config_path, force) {
+                    if let Err(e) =
+                        crate::mcp::import::import_interactive(config_path, force, dry_run)
+                    {
                         eprintln!("[RHermes] MCP 导入失败: {e}");
                         std::process::exit(1);
                     }
@@ -553,6 +581,15 @@ async fn handle_common_command(
                 }
                 ConfigCommand::Save => {
                     let config = Config::load(config_path).unwrap_or_default();
+                    // 覆盖前备份（<path>.bak / .bak.N）
+                    match crate::install_ops::backup_before_write(config_path) {
+                        Ok(Some(backup)) => println!("ℹ 已备份原配置 → {}", backup.display()),
+                        Ok(None) => {}
+                        Err(e) => {
+                            eprintln!("[RHermes] 备份配置失败: {e}");
+                            std::process::exit(1);
+                        }
+                    }
                     if let Err(e) = config.save_annotated(config_path) {
                         eprintln!("[RHermes] 保存配置失败: {e}");
                         std::process::exit(1);
