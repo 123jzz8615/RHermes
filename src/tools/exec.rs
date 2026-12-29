@@ -364,6 +364,18 @@ fn try_builtin_fast_path(command: &str, cwd: Option<&str>) -> Option<Result<Stri
 // run_command — 非并行安全（副作用）
 // ---------------------------------------------------------------------------
 
+/// 常驻 shell 的会话 key：会话身份（SessionScope: workspace + memory_scope）+ cwd。
+///
+/// - 同 key 复用同一个 shell → 会话内 `cd` / 环境变量保留；
+/// - cwd 参数或会话身份变化 → 新 key → 新 shell，参数不会被静默丢弃、也不串会话。
+fn persistent_shell_key(cwd: Option<&str>) -> String {
+    let cwd = cwd.unwrap_or("");
+    match crate::core::current_scope() {
+        Some(scope) => format!("{}|{}|{}", scope.workspace, scope.memory_scope, cwd),
+        None => format!("global||{cwd}"),
+    }
+}
+
 pub struct RunCommand {
     proxy_url: Option<String>,
     /// 是否使用常驻 shell（`[agent] persistent_shell`）
@@ -468,8 +480,10 @@ impl Tool for RunCommand {
         // 3a：可选常驻 shell（默认关闭）。超时/损坏 → 会话丢弃并重建，本次报超时/错误。
         if self.persistent {
             let builder_cwd = cwd.clone();
+            let shell_key = persistent_shell_key(cwd.as_deref());
             match run_persistent(
                 || self.persistent_command_builder(builder_cwd.as_deref()),
+                &shell_key,
                 &command,
                 Duration::from_secs(timeout),
             )

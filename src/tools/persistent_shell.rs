@@ -12,8 +12,12 @@
 //! - stderr 用 `2>&1` 合并进 stdout（保持输出顺序，简化 sentinel 识别）；
 //! - 超时 → 杀整棵 shell 进程树并丢弃会话（下次调用重建）；
 //! - shell 意外退出 / 输出解析失败 → 同样丢弃会话，本次返回错误；
-//! - 全局一把异步 mutex 串行化（单实例足够）。
+//! - **按 key 分会话**：key = 会话身份（SessionScope 的 workspace + memory_scope）
+//!   + cwd。同 key 复用同一个 shell（`cd` / 环境变量在会话内保留）；cwd 或会话身份
+//!   变了就用新 shell —— 参数不会被静默丢弃，也不会串到别的会话；
+//! - 全局一把异步 mutex 串行化（同一时刻只有一个 shell 在跑命令）。
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -141,7 +145,13 @@ fn find_sentinel(line: &[u8]) -> Option<usize> {
         .position(|w| w == SENTINEL.as_bytes())
 }
 
-static SHELL: LazyLock<AsyncMutex<Option<ShellSession>>> = LazyLock::new(|| AsyncMutex::new(None));
+/// 常驻 shell 上限：不同会话/cwd 各一个，超过则淘汰最久未用的空闲会话
+/// （同一时刻只有一把锁在跑命令，其余都空闲）
+const MAX_SESSIONS: usize = 8;
+
+/// 每个 key 一个常驻 shell；key 见模块注释
+static SHELLS: LazyLock<AsyncMutex<HashMap<String, ShellSession>>> =
+    LazyLock::new(|| AsyncMutex::new(HashMap::new()));
 
 /// 杀掉一个 shell 的整棵进程树
 async fn kill_tree(pid: u32) {
@@ -174,31 +184,37 @@ async fn kill_tree(pid: u32) {
 /// 超时或会话损坏时会杀掉/丢弃 shell，下一次调用自动重建。
 pub async fn run_persistent<F>(
     build: F,
+    key: &str,
     command: &str,
     timeout: Duration,
 ) -> Result<ShellOutput, ShellFailure>
 where
     F: Fn() -> tokio::process::Command,
 {
-    let mut guard = SHELL.lock().await;
-    if guard.is_none() {
-        *guard = Some(ShellSession::spawn(build()).map_err(ShellFailure::Io)?);
+    let mut guard = SHELLS.lock().await;
+    if !guard.contains_key(key) {
+        if guard.len() >= MAX_SESSIONS {
+            // HashMap 无序，淘汰任意一个空闲会话即可；drop 触发 kill_on_drop
+            if let Some(old) = guard.keys().next().cloned() {
+                guard.remove(&old);
+            }
+        }
+        let session = ShellSession::spawn(build()).map_err(ShellFailure::Io)?;
+        guard.insert(key.to_string(), session);
     }
-    let session = guard.as_mut().expect("刚插入");
+    let session = guard.get_mut(key).expect("刚插入");
     let pid = session.pid();
     match session.run(command, timeout).await {
         Ok(out) => Ok(out),
         Err(ShellFailure::Timeout) => {
-            // 超时：杀树并丢弃会话（guard.take() 触发 kill_on_drop 兜底）
+            // 超时：杀树并丢弃该 key 的会话（drop 触发 kill_on_drop 兜底）
             kill_tree(pid).await;
-            guard.take();
+            guard.remove(key);
             Err(ShellFailure::Timeout)
         }
         Err(e) => {
-            // shell 已坏：丢弃，下次重建
-            if let Some(old) = guard.take() {
-                drop(old);
-            }
+            // shell 已坏：丢弃该 key，下次重建
+            guard.remove(key);
             Err(e)
         }
     }
@@ -207,19 +223,21 @@ where
 /// 丢弃当前常驻 shell（测试/配置热切换用）
 #[allow(dead_code)] // 仅测试/诊断使用（模块私有，生产路径不调用）
 pub async fn reset_persistent_shell() {
-    let mut guard = SHELL.lock().await;
-    guard.take();
+    let mut guard = SHELLS.lock().await;
+    guard.clear();
+}
+
+/// 当前常驻 shell 数量（测试/诊断用）
+#[allow(dead_code)]
+pub async fn persistent_shell_count() -> usize {
+    SHELLS.lock().await.len()
 }
 
 /// 常驻 shell 是否已就绪（测试/诊断用）
 #[allow(dead_code)] // 仅测试/诊断使用
 pub async fn persistent_shell_alive() -> bool {
-    let mut guard = SHELL.lock().await;
-    match guard.as_mut() {
-        Some(session) => matches!(
-            session.child.try_wait(),
-            Ok(None)
-        ),
-        None => false,
-    }
+    let mut guard = SHELLS.lock().await;
+    guard
+        .values_mut()
+        .any(|session| matches!(session.child.try_wait(), Ok(None)))
 }

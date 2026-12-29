@@ -432,6 +432,111 @@ async fn test_persistent_shell_shares_cwd() {
     crate::tools::persistent_shell::reset_persistent_shell().await;
 }
 
+/// 构造带自定义 memory_scope 的会话作用域（S1-2 会话隔离测试用）
+fn scope_with_memory_scope(dir: &std::path::Path, mem: &str) -> std::sync::Arc<crate::core::SessionScope> {
+    std::sync::Arc::new(crate::core::SessionScope {
+        workspace: dir.to_string_lossy().replace('\\', "/"),
+        context: std::sync::Arc::new(std::sync::Mutex::new(crate::core::Context::new("scope test"))),
+        origin: "tui".to_string(),
+        approver: None,
+        approval_gate_active: false,
+        memory_scope: mem.to_string(),
+        incognito: false,
+    })
+}
+
+/// S1-2：cwd 参数在常驻 shell 第二次调用起仍然生效（以前被忽略、沿用首次目录）
+#[tokio::test]
+async fn test_persistent_shell_respects_cwd_changes() {
+    let _serial = PERSIST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::tools::persistent_shell::reset_persistent_shell().await;
+    let base = tempfile::tempdir().expect("创建临时目录失败");
+    let a = base.path().join("cwd_a");
+    let b = base.path().join("cwd_b");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let tool = RunCommand::new(None).with_persistent(true);
+
+    #[cfg(windows)]
+    let pwd = "cd";
+    #[cfg(not(windows))]
+    let pwd = "pwd";
+
+    let out_a = with_test_workspace(
+        base.path(),
+        tool.execute(serde_json::json!({ "command": pwd, "cwd": a.to_string_lossy() })),
+    )
+    .await
+    .expect("第一次 pwd 应成功");
+    assert!(out_a.to_lowercase().contains("cwd_a"), "首个 cwd 应生效: {out_a}");
+
+    let out_b = with_test_workspace(
+        base.path(),
+        tool.execute(serde_json::json!({ "command": pwd, "cwd": b.to_string_lossy() })),
+    )
+    .await
+    .expect("第二次 pwd 应成功");
+    assert!(
+        out_b.to_lowercase().contains("cwd_b"),
+        "cwd 变化后必须切到新目录（以前会沿用 cwd_a）: {out_b}"
+    );
+    assert!(!out_b.to_lowercase().contains("cwd_a"), "不应残留旧 cwd: {out_b}");
+
+    crate::tools::persistent_shell::reset_persistent_shell().await;
+}
+
+/// S1-2：不同会话（不同 memory_scope）的常驻 shell 互相隔离，`cd` 不串
+#[tokio::test]
+async fn test_persistent_shell_isolated_between_sessions() {
+    use crate::core::with_session_scope;
+    let _serial = PERSIST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::tools::persistent_shell::reset_persistent_shell().await;
+    let base = tempfile::tempdir().expect("创建临时目录失败");
+    let sub = base.path().join("session_sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let tool = RunCommand::new(None).with_persistent(true);
+
+    #[cfg(windows)]
+    let set_dir = format!("cd /d \"{}\"", sub.display());
+    #[cfg(windows)]
+    let pwd = "cd";
+    #[cfg(not(windows))]
+    let set_dir = format!("cd \"{}\"", sub.display());
+    #[cfg(not(windows))]
+    let pwd = "pwd";
+
+    // 会话 A：cd 到 sub
+    with_session_scope(
+        scope_with_memory_scope(base.path(), "chat:a"),
+        tool.execute(serde_json::json!({ "command": set_dir })),
+    )
+    .await
+    .expect("A 的 cd 应成功");
+
+    // 会话 A 内可见 sub（同会话 cd 持续）
+    let a_pwd = with_session_scope(
+        scope_with_memory_scope(base.path(), "chat:a"),
+        tool.execute(serde_json::json!({ "command": pwd })),
+    )
+    .await
+    .expect("A 的 pwd 应成功");
+    assert!(a_pwd.to_lowercase().contains("session_sub"), "A 应保持自己的 cwd: {a_pwd}");
+
+    // 会话 B：同 workspace 但不同会话 → 不应看到 A 的 cd
+    let b_pwd = with_session_scope(
+        scope_with_memory_scope(base.path(), "chat:b"),
+        tool.execute(serde_json::json!({ "command": pwd })),
+    )
+    .await
+    .expect("B 的 pwd 应成功");
+    assert!(
+        !b_pwd.to_lowercase().contains("session_sub"),
+        "B 不应继承 A 的 cd（会话串味）: {b_pwd}"
+    );
+
+    crate::tools::persistent_shell::reset_persistent_shell().await;
+}
+
 /// 项 3a：常驻 shell 超时后被杀并重建，后续命令仍可用
 #[tokio::test]
 async fn test_persistent_shell_timeout_then_recovers() {
