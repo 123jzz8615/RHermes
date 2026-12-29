@@ -121,6 +121,23 @@ impl Default for Stats {
 }
 
 impl Stats {
+    /// 开新会话（/new）时清零会话级计数。
+    ///
+    /// 保留与会话无关的运行态字段：`model`（标题栏与 `[pricing.models]` 计价查表依赖）、
+    /// `mode`（部署模式）、`balance_cny`（账户余额）。直接 `Stats::default()` 会把
+    /// 三者一起打回硬编码默认值（issue #2）。
+    pub(super) fn reset_session(&mut self) {
+        self.round_cost_cny = 0.0;
+        self.total_cost_cny = 0.0;
+        self.cache_hit_rate = 0.0;
+        self.input_tokens = 0;
+        self.output_tokens = 0;
+        self.cache_hit_tokens = 0;
+        self.cache_miss_tokens = 0;
+        self.routed_model.clear();
+        self.last_latency_ms = 0;
+    }
+
     /// 根据 Token 用量估算成本（人民币；界面显示为估算值）
     ///
     /// 单价优先取 `[pricing.models.<当前模型>]` 配置，未配置回落到内置默认价

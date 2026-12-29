@@ -9,9 +9,9 @@
 | 指标 | 值 |
 |------|-----|
 | 源文件 | 119 |
-| 总行数 | 63,714 |
+| 总行数 | 63,946 |
 | pub fn | 633 |
-| 单元测试 | 791 |
+| 单元测试 | 798 |
 | 核心 trait | Approver · Channel · EventSink · McpResourceSource · Plugin · SearchEngine · Tool · Transport · WeComStreamApi |
 
 > 「单元测试」= `src/` 内 `#[test]` / `#[tokio::test]` 属性的**静态计数**，
@@ -94,7 +94,7 @@ graph TD
 |------|-----:|-----:|-------:|-----:|--------|------|
 | `tools/` | 33 | 16,361 | 94 | 206 | Approver, Tool, SearchEngine | api, core, knowledge, mcp, tui |
 | `agent/` | 10 | 10,478 | 117 | 133 | EventSink | api, channel, core, knowledge, provider, tools |
-| `tui/` | 16 | 9,686 | 82 | 173 | — | agent, api, channel, core, knowledge, tools |
+| `tui/` | 16 | 9,918 | 82 | 180 | — | agent, api, channel, core, knowledge, tools |
 | `core/` | 12 | 7,305 | 104 | 117 | — | tui |
 | `channel/` | 12 | 4,750 | 49 | 34 | Channel, WeComStreamApi | agent, api, core |
 | `knowledge/` | 5 | 2,806 | 42 | 38 | — | — |
@@ -151,8 +151,8 @@ graph TD
 | `agent/router.rs` | 2,223 | 11 | 22 |
 | `tools/builtin_tests.rs` | 2,200 | 0 | 78 |
 | `knowledge/store.rs` | 1,786 | 28 | 19 |
+| `tui/mod_tests.rs` | 1,748 | 0 | 90 |
 | `agent/memory.rs` | 1,731 | 29 | 28 |
-| `tui/mod_tests.rs` | 1,644 | 0 | 85 |
 | `channel/wecom/stream.rs` | 1,367 | 9 | 14 |
 | `tui/commands.rs` | 1,266 | 0 | 0 |
 | `api/mod.rs` | 1,192 | 11 | 11 |

@@ -533,7 +533,6 @@ impl App {
                 self.composer.backspace();
                 // 退格时不触发自动补全，等用户输入下一字符
                 self.cmd_suggestions.clear();
-                self.just_autocompleted = false;
             }
 
             // ---- 删除：按字符删除（行尾则与下一行合并） ----
@@ -607,15 +606,18 @@ impl App {
                 if self.cmd_suggestions.is_empty() {
                     return;
                 }
+                // issue #3：补全后不重筛候选列表，保留多候选供后续 Tab 取模轮询
+                // （否则 /s 补成 /skill 后候选立刻缩成 1 条，永远切不到 /stop、/summary）
+                let len = self.cmd_suggestions.len();
+                self.suggestion_idx = self.suggestion_idx.min(len - 1);
                 // 如果当前输入和选中的命令不完全匹配，直接补全
                 let selected = self.cmd_suggestions[self.suggestion_idx];
                 if self.composer.text() != selected {
                     self.composer.set_text(selected);
-                    self.update_suggestions();
                     return;
                 }
                 // 已完全匹配，Tab 切换到下一条
-                self.suggestion_idx = (self.suggestion_idx + 1) % self.cmd_suggestions.len();
+                self.suggestion_idx = (self.suggestion_idx + 1) % len;
                 let next = self.cmd_suggestions[self.suggestion_idx];
                 self.composer.set_text(next);
             }
@@ -730,18 +732,11 @@ impl App {
                     .filter(|c| c.contains(&lower) || c.contains(search))
                     .collect();
             }
-            if matches.len() == 1 && !self.just_autocompleted && input.len() < matches[0].len() {
-                // 唯一匹配 + 未刚补全 + 输入比匹配短 → 自动补全
-                // （set_text 光标落文本末尾，与旧 cursor_pos = 全文长度一致）
-                self.composer.set_text(matches[0]);
-                self.cmd_suggestions.clear();
-                self.just_autocompleted = true;
-                return;
-            }
-            // 动态匹配：仅显示匹配的命令，无匹配则不显示
+            // 动态匹配：仅显示匹配的命令，无匹配则不显示。
+            // issue #3：这里不再「唯一匹配就直接改写输入框」——打字途中（如 /l、/h、/ne）
+            // 只高亮提示，由 Tab/Enter 显式确认补全，避免抢跑拼出 /learnea、/helpelp。
             self.cmd_suggestions = matches;
             self.suggestion_idx = 0;
-            self.just_autocompleted = false;
         } else if input == "/" {
             // P1：由统一注册表派生全部命令名
             self.cmd_suggestions = command_registry::commands()
@@ -749,7 +744,6 @@ impl App {
                 .map(|e| e.name)
                 .collect();
             self.suggestion_idx = 0;
-            self.just_autocompleted = false;
         } else {
             self.cmd_suggestions.clear();
             self.suggestion_idx = 0;

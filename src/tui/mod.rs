@@ -83,8 +83,6 @@ pub struct App {
     cmd_suggestions: Vec<&'static str>,
     /// 当前选中的建议索引
     suggestion_idx: usize,
-    /// 是否刚完成自动补全（防回弹）
-    just_autocompleted: bool,
 
     // ---- 输入历史 ----
     /// 历史输入记录
@@ -307,7 +305,6 @@ impl App {
             pending_volatile_text: None,
             cmd_suggestions: Vec::new(),
             suggestion_idx: 0,
-            just_autocompleted: false,
             input_history: Vec::new(),
             history_idx: 0,
             cmd_tx: None,
@@ -805,7 +802,8 @@ impl App {
         self.messages.clear();
         self.context = None;
         self.render_cache.clear();
-        self.stats = Stats::default();
+        // 只清会话级计数：model / mode / balance_cny 与会话无关，必须保留（issue #2）
+        self.stats.reset_session();
         self.learn_topic = None;
         self.streaming_buffer.clear();
     }

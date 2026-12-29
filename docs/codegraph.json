@@ -3,9 +3,9 @@
   "generated": "2026-12-29",
   "totals": {
     "files": 119,
-    "lines": 63714,
+    "lines": 63946,
     "pub_fns": 633,
-    "tests": 791,
+    "tests": 798,
     "traits": [
       "Approver",
       "Channel",
@@ -225,9 +225,9 @@
     },
     "tui": {
       "files": 16,
-      "lines": 9686,
+      "lines": 9918,
       "pub_fns": 82,
-      "tests": 173,
+      "tests": 180,
       "traits": [],
       "deps": [
         "agent",
@@ -1860,7 +1860,7 @@
       "tests": 0
     },
     "tui/command_registry.rs": {
-      "lines": 514,
+      "lines": 619,
       "deps": [],
       "mods": [],
       "pub_fns": 3,
@@ -1870,7 +1870,7 @@
         "LookupResult"
       ],
       "pub_traits": [],
-      "tests": 8
+      "tests": 10
     },
     "tui/commands.rs": {
       "lines": 1266,
@@ -1909,7 +1909,7 @@
       "tests": 0
     },
     "tui/input.rs": {
-      "lines": 758,
+      "lines": 752,
       "deps": [
         "channel",
         "core"
@@ -1932,7 +1932,7 @@
       "tests": 17
     },
     "tui/mod.rs": {
-      "lines": 818,
+      "lines": 816,
       "deps": [
         "agent",
         "api",
@@ -1968,7 +1968,7 @@
       "tests": 0
     },
     "tui/mod_tests.rs": {
-      "lines": 1644,
+      "lines": 1748,
       "deps": [
         "api",
         "tools"
@@ -1977,7 +1977,7 @@
       "pub_fns": 0,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 85
+      "tests": 90
     },
     "tui/qrcode.rs": {
       "lines": 99,
@@ -2045,7 +2045,7 @@
       "tests": 0
     },
     "tui/types.rs": {
-      "lines": 156,
+      "lines": 173,
       "deps": [
         "api"
       ],
@@ -2061,7 +2061,7 @@
       "tests": 0
     },
     "tui/views.rs": {
-      "lines": 701,
+      "lines": 715,
       "deps": [],
       "mods": [],
       "pub_fns": 0,
