@@ -3,9 +3,9 @@
   "generated": "2026-12-29",
   "totals": {
     "files": 122,
-    "lines": 65219,
-    "pub_fns": 658,
-    "tests": 816,
+    "lines": 65566,
+    "pub_fns": 660,
+    "tests": 822,
     "traits": [
       "Approver",
       "Channel",
@@ -117,9 +117,9 @@
     },
     "install_ops": {
       "files": 1,
-      "lines": 309,
-      "pub_fns": 7,
-      "tests": 5,
+      "lines": 519,
+      "pub_fns": 8,
+      "tests": 9,
       "traits": [],
       "deps": []
     },
@@ -215,9 +215,9 @@
     },
     "tools": {
       "files": 34,
-      "lines": 16762,
-      "pub_fns": 106,
-      "tests": 211,
+      "lines": 16899,
+      "pub_fns": 107,
+      "tests": 213,
       "traits": [
         "Approver",
         "Tool",
@@ -945,15 +945,15 @@
       "tests": 1
     },
     "install_ops.rs": {
-      "lines": 309,
+      "lines": 519,
       "deps": [],
       "mods": [],
-      "pub_fns": 7,
+      "pub_fns": 8,
       "pub_structs": [
         "InitAction"
       ],
       "pub_traits": [],
-      "tests": 5
+      "tests": 9
     },
     "judge/client.rs": {
       "lines": 227,
@@ -1432,7 +1432,7 @@
       "tests": 0
     },
     "tools/builtin_tests.rs": {
-      "lines": 2200,
+      "lines": 2305,
       "deps": [
         "core",
         "tools"
@@ -1441,7 +1441,7 @@
       "pub_fns": 0,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 78
+      "tests": 80
     },
     "tools/delegate.rs": {
       "lines": 59,
@@ -1471,7 +1471,7 @@
       "tests": 17
     },
     "tools/exec.rs": {
-      "lines": 736,
+      "lines": 750,
       "deps": [
         "tools"
       ],
@@ -1657,10 +1657,10 @@
       "tests": 14
     },
     "tools/persistent_shell.rs": {
-      "lines": 225,
+      "lines": 243,
       "deps": [],
       "mods": [],
-      "pub_fns": 3,
+      "pub_fns": 4,
       "pub_structs": [
         "ShellOutput",
         "ShellFailure"

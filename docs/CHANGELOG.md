@@ -43,6 +43,8 @@
 - **已知限制**：docx 公式（OMML）暂不支持——docx-rs 0.4.20 无数学模型，为避免新增依赖，本次不实现。
 
 ### 修复
+- **S1-1 `init --uninstall` 误删用户凭证/配置（2026-12-29）**：`.env` 不再整文件删除，改为**按行移除**「我方键」——只认 `config.toml` 里 `[providers.<name>]` 对应的 `<NAME>_API_KEY`（`Config::save_api_key` 只遍历 providers），不再用 `*_API_KEY` 后缀通配；用户自己的键（如未配 openai provider 时的 `OPENAI_API_KEY`、`GITHUB_TOKEN`）、注释与其它行原样保留。移除后若一个键都不剩才删文件。**所有删除/改写前一律先备份**（`config.toml` 删除前也备份），输出打印备份路径与「删了什么/留了什么」；dry-run 按新语义输出将删的键与备份目标。只有注释/空行的 `.env` 视为用户文件保留（顺手修 M-26）。
+- **S1-2 常驻 shell cwd 被忽略 / 跨会话串味（2026-12-29）**：`persistent_shell` 由进程级单例改为**按 key 分桶**（`HashMap<key, ShellSession>`），key = 会话身份（`SessionScope` 的 workspace + memory_scope）+ cwd：同 key 复用（会话内 `cd`/环境变量保留），cwd 或会话变化即新建 shell —— `cwd` 参数在第二次调用起仍然生效，不同会话的 `cd` 不再互相污染；超时/损坏只丢弃对应 key；会话数上限 8，超出淘汰空闲会话。新增 cwd 变更与会话隔离两项测试。
 - **TUI 评测 issue #2 / #3 / #4 修复（2026-12-29）**：
   - **#4 视口滚动裁剪吞消息**：`views.rs` 抽出纯逻辑 `visible_window(heights, skip_from_top)`（返回首个可见块下标 + 首块顶部裁剪行数），只在尚未选中任何可见块时整块跳过；首块入列即锁定 `first_skip`，其后所有块无条件可见。原实现首块入列后 `skip_remain` 未清零，紧随其后的短消息（系统提示 / 工具 `✗` 卡片 / 整轮短回复）被整块吞掉，且 `first_skip` 被同步扣小导致顶部反常回弹。
   - **#2 `/new` 清空运行态字段**：`start_new_session` 改用新增的 `Stats::reset_session()`，只清 `round_cost_cny` / `total_cost_cny` / `cache_hit_rate` / input·output·cache tokens / `routed_model` / `last_latency_ms`，保留 `model`（标题栏与 `[pricing.models]` 计价查表）、`mode`、`balance_cny`。

@@ -9,9 +9,9 @@
 | 指标 | 值 |
 |------|-----|
 | 源文件 | 122 |
-| 总行数 | 65,219 |
-| pub fn | 658 |
-| 单元测试 | 816 |
+| 总行数 | 65,566 |
+| pub fn | 660 |
+| 单元测试 | 822 |
 | 核心 trait | Approver · Channel · EventSink · McpResourceSource · Plugin · SearchEngine · Tool · Transport · WeComStreamApi |
 
 > 「单元测试」= `src/` 内 `#[test]` / `#[tokio::test]` 属性的**静态计数**，
@@ -93,7 +93,7 @@ graph TD
 
 | 模块 | 文件 | 行数 | pub fn | 测试 | traits | 依赖 |
 |------|-----:|-----:|-------:|-----:|--------|------|
-| `tools/` | 34 | 16,762 | 106 | 211 | Approver, Tool, SearchEngine | api, core, knowledge, mcp, tui |
+| `tools/` | 34 | 16,899 | 107 | 213 | Approver, Tool, SearchEngine | api, core, knowledge, mcp, tui |
 | `agent/` | 10 | 10,478 | 117 | 133 | EventSink | api, channel, core, knowledge, provider, tools |
 | `tui/` | 16 | 9,918 | 82 | 180 | — | agent, api, channel, core, knowledge, tools |
 | `core/` | 12 | 7,305 | 104 | 117 | — | tui |
@@ -108,8 +108,8 @@ graph TD
 | `init/` | 1 | 930 | 1 | 1 | — | core |
 | `plugin/` | 4 | 768 | 16 | 11 | Plugin | tools |
 | `judge/` | 3 | 724 | 17 | 10 | — | core |
+| `install_ops/` | 1 | 519 | 8 | 9 | — | — |
 | `debug/` | 1 | 351 | 8 | 6 | — | — |
-| `install_ops/` | 1 | 309 | 7 | 5 | — | — |
 | `scheduler/` | 1 | 237 | 2 | 1 | — | agent, channel, core, provider, tools |
 | `main/` | 1 | 4 | 0 | 0 | — | — |
 
@@ -140,8 +140,8 @@ graph TD
 - **lib/**: `LogMode`, `Cli`, `CommonCommands`, `SecretCommand`, `ConfigCommand`, `McpCommand`, `GatewayCommand`, `GatewayChannelCommand`, `DebugCommand`
 - **plugin/**: `ExtismPlugin`, `PluginRouter`, `SkillMdPlugin`, `PluginDescriptor`, `PluginSource`, `PluginOutput`, `PluginError`, `PluginEntry`, `RegistryToml`, `WasmSandboxConfig`
 - **judge/**: `JudgeError`, `JudgeClient`, `Judge`, `Question`, `JudgeRequest`, `TypedAnswer`, `JudgeUsage`, `JudgeResponse`
-- **debug/**: `DebugEntry`, `SessionDebug`, `DebugStats`, `DebugError`
 - **install_ops/**: `InitAction`
+- **debug/**: `DebugEntry`, `SessionDebug`, `DebugStats`, `DebugError`
 - **scheduler/**: `SchedulerShared`, `Scheduler`
 
 ## 大文件 Top 15
@@ -150,9 +150,9 @@ graph TD
 |------|-----:|-------:|-----:|
 | `core/config.rs` | 2,931 | 10 | 27 |
 | `agent/session.rs` | 2,837 | 23 | 27 |
+| `tools/builtin_tests.rs` | 2,305 | 0 | 80 |
 | `core/context.rs` | 2,258 | 29 | 51 |
 | `agent/router.rs` | 2,223 | 11 | 22 |
-| `tools/builtin_tests.rs` | 2,200 | 0 | 78 |
 | `knowledge/store.rs` | 1,786 | 28 | 19 |
 | `tui/mod_tests.rs` | 1,748 | 0 | 90 |
 | `agent/memory.rs` | 1,731 | 29 | 28 |

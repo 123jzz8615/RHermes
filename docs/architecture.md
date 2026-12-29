@@ -1,6 +1,6 @@
 # RHermes 架构总览
 
-> 多 Provider 终端 AI Agent · Rust 2024 edition · **122 个 `.rs` 文件 / 65,219 行** ·
+> 多 Provider 终端 AI Agent · Rust 2024 edition · **122 个 `.rs` 文件 / 65,566 行** ·
 > **39 个内置工具** + MCP 动态 + Wasm 插件 · 自进化技能系统 · Jev 判断层 · 知识库学习
 >
 > 本文对应当前代码：**v0.8.7**（`Cargo.toml`，工作区当前版本）。文中数字为 `wc -l` 口径（含空行），权威计数见 `codegraph.md`。
@@ -51,7 +51,7 @@
 
 | 模块 | 文件 | 行数 | 职责 | 专项文档 |
 |------|:---:|-----:|------|---------|
-| `tools/` | 34 | 16,762 | 工具注册/调度/内置实现（11 域模块）/搜索/Office/审批分级/钩子 | 本文 §六 |
+| `tools/` | 34 | 16,899 | 工具注册/调度/内置实现（11 域模块）/搜索/Office/审批分级/钩子 | 本文 §六 |
 | `agent/` | 10 | 10,478 | 智能体核心 | `guardrails.md` |
 | `channel/` | 12 | 4,750 | 五渠道接入 | `modules/channel.md` · `wechat-setup.md` |
 | `tui/` | 16 | 9,918 | 终端界面（ratatui 0.30 + 渲染缓存，6 域模块） | 本文 §三 |
@@ -60,13 +60,13 @@
 | `mcp/` | 9 | 3,230 | MCP 客户端（三传输 + 工具热刷新 + resources 工具） | `modules/mcp.md` · 本文 §七 |
 | `provider/` | 4 | 1,671 | Provider 池/熔断/粘性调度/加权轮询 | `modules/provider.md` · 本文 §五 |
 | `acp/` | 4 | 1,752 | ACP Agent 协议（stdio JSON-RPC） | `decisions/D26-acp-agent.md` |
-| 根级 | 5 | 2,673 | `lib.rs`(1079) `init.rs`(930) `debug.rs`(351) `install_ops.rs`(309) `main.rs`(4) | 本文 §十 |
+| 根级 | 5 | 2,883 | `lib.rs`(1079) `init.rs`(930) `install_ops.rs`(519) `debug.rs`(351) `main.rs`(4) | 本文 §十 |
 | `api/` | 1 | 1,192 | OpenAI 兼容请求/响应/事件模型 | 本文 §五 |
 | `gateway/` | 2 | 953 | 守护进程 + 配置向导 | `modules/gateway.md` · 本文 §三 |
 | `plugin/` | 4 | 768 | 统一插件系统（Extism/SKILL.md） | `modules/plugin.md` · 本文 §七 |
 | `judge/` | 3 | 724 | Jev 判断层 | `modules/judge.md` · 本文 §四.7 |
 | `scheduler/` | 1 | 237 | cron 定时任务 | `modules/scheduler.md` · 本文 §三 |
-| **合计** | **122** | **65,219** | | |
+| **合计** | **122** | **65,566** | | |
 
 > 📂 **模块级文档**见 `docs/modules/`：`scheduler.md` · `plugin.md` · `mcp.md` · `provider.md` · `judge.md` · `gateway.md` · `channel.md`。
 
