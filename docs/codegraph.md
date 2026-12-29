@@ -1,6 +1,6 @@
 # RHermes Codegraph
 
-> 版本: v0.8.7 · 生成日期: 2026-12-28
+> 版本: v0.8.7 · 生成日期: 2026-12-29
 
 > 自动生成：`python3 docs/codegraph_gen.py`（或让 Agent 重新生成）—— **请勿手工编辑本文件**
 
@@ -9,9 +9,9 @@
 | 指标 | 值 |
 |------|-----|
 | 源文件 | 118 |
-| 总行数 | 62,357 |
-| pub fn | 624 |
-| 单元测试 | 781 |
+| 总行数 | 62,752 |
+| pub fn | 627 |
+| 单元测试 | 784 |
 | 核心 trait | Approver · Channel · EventSink · McpResourceSource · Plugin · SearchEngine · Tool · Transport · WeComStreamApi |
 
 > 「单元测试」= `src/` 内 `#[test]` / `#[tokio::test]` 属性的**静态计数**，
@@ -92,10 +92,10 @@ graph TD
 
 | 模块 | 文件 | 行数 | pub fn | 测试 | traits | 依赖 |
 |------|-----:|-----:|-------:|-----:|--------|------|
-| `tools/` | 32 | 15,031 | 85 | 196 | Approver, Tool, SearchEngine | api, core, knowledge, mcp, tui |
+| `tools/` | 32 | 15,419 | 88 | 199 | Approver, Tool, SearchEngine | api, core, knowledge, mcp, tui |
 | `agent/` | 10 | 10,478 | 117 | 133 | EventSink | api, channel, core, knowledge, provider, tools |
 | `tui/` | 16 | 9,686 | 82 | 173 | — | agent, api, channel, core, knowledge, tools |
-| `core/` | 12 | 7,278 | 104 | 117 | — | tui |
+| `core/` | 12 | 7,285 | 104 | 117 | — | tui |
 | `channel/` | 12 | 4,750 | 49 | 34 | Channel, WeComStreamApi | agent, api, core |
 | `knowledge/` | 5 | 2,806 | 42 | 38 | — | — |
 | `mcp/` | 8 | 2,725 | 59 | 22 | McpResourceSource | core, tools |
@@ -145,11 +145,11 @@ graph TD
 
 | 文件 | 行数 | pub fn | 测试 |
 |------|-----:|-------:|-----:|
-| `core/config.rs` | 2,904 | 10 | 27 |
+| `core/config.rs` | 2,911 | 10 | 27 |
 | `agent/session.rs` | 2,837 | 23 | 27 |
 | `core/context.rs` | 2,258 | 29 | 51 |
 | `agent/router.rs` | 2,223 | 11 | 22 |
-| `tools/builtin_tests.rs` | 1,791 | 0 | 68 |
+| `tools/builtin_tests.rs` | 1,905 | 0 | 71 |
 | `knowledge/store.rs` | 1,786 | 28 | 19 |
 | `agent/memory.rs` | 1,731 | 29 | 28 |
 | `tui/mod_tests.rs` | 1,644 | 0 | 85 |

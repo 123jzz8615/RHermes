@@ -1,11 +1,11 @@
 {
   "version": "0.8.7",
-  "generated": "2026-12-28",
+  "generated": "2026-12-29",
   "totals": {
     "files": 118,
-    "lines": 62357,
-    "pub_fns": 624,
-    "tests": 781,
+    "lines": 62752,
+    "pub_fns": 627,
+    "tests": 784,
     "traits": [
       "Approver",
       "Channel",
@@ -78,7 +78,7 @@
     },
     "core": {
       "files": 12,
-      "lines": 7278,
+      "lines": 7285,
       "pub_fns": 104,
       "tests": 117,
       "traits": [],
@@ -207,9 +207,9 @@
     },
     "tools": {
       "files": 32,
-      "lines": 15031,
-      "pub_fns": 85,
-      "tests": 196,
+      "lines": 15419,
+      "pub_fns": 88,
+      "tests": 199,
       "traits": [
         "Approver",
         "Tool",
@@ -708,7 +708,7 @@
       "tests": 0
     },
     "core/config.rs": {
-      "lines": 2904,
+      "lines": 2911,
       "deps": [],
       "mods": [],
       "pub_fns": 10,
@@ -1398,7 +1398,7 @@
       "tests": 0
     },
     "tools/builtin_tests.rs": {
-      "lines": 1791,
+      "lines": 1905,
       "deps": [
         "core",
         "tools"
@@ -1407,7 +1407,7 @@
       "pub_fns": 0,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 68
+      "tests": 71
     },
     "tools/delegate.rs": {
       "lines": 59,
@@ -1437,7 +1437,7 @@
       "tests": 17
     },
     "tools/exec.rs": {
-      "lines": 194,
+      "lines": 321,
       "deps": [
         "tools"
       ],
@@ -1451,12 +1451,12 @@
       "tests": 0
     },
     "tools/fs.rs": {
-      "lines": 590,
+      "lines": 737,
       "deps": [
         "tools"
       ],
       "mods": [],
-      "pub_fns": 1,
+      "pub_fns": 4,
       "pub_structs": [
         "ReadFile",
         "SearchContent",
