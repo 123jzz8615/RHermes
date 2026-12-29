@@ -297,6 +297,120 @@ fn test_memory_truncate_by_section_counts_chars() {
     let _ = kept.as_bytes();
 }
 
+/// 项 1：孤儿管道——直接子进程退出后，后台孙进程仍占着 stdout，
+/// run_command 不能等到孙进程结束（旧 output() 会挂到超时）
+#[tokio::test]
+async fn test_run_command_orphan_pipe_returns_quickly() {
+    let dir = tempfile::tempdir().expect("创建临时目录失败");
+    // Windows：start /B 起的 ping 继承 stdout，cmd 立即退出
+    #[cfg(windows)]
+    let command = "start /B ping -n 6 127.0.0.1".to_string();
+    // Unix：后台 sleep 继承 stdout，sh 立即退出
+    #[cfg(not(windows))]
+    let command = "sleep 6 &".to_string();
+
+    let start = std::time::Instant::now();
+    let out = with_test_workspace(
+        dir.path(),
+        RunCommand::new(None).execute(serde_json::json!({
+            "command": command,
+            "timeout": 30
+        })),
+    )
+    .await
+    .expect("命令本身应成功返回");
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(3),
+        "孤儿管道不应拖到孙进程结束（实际 {elapsed:?}）"
+    );
+    assert!(
+        out.contains("残留子进程") || out.contains("命令执行完毕"),
+        "应正常收尾（残留进程提示或空输出）: {out}"
+    );
+}
+
+/// 项 1：超时必须杀**进程树**（不只是直接子进程），孙进程不能活下来写 marker
+#[tokio::test]
+async fn test_run_command_timeout_kills_whole_tree() {
+    let dir = tempfile::tempdir().expect("创建临时目录失败");
+    let marker = dir.path().join("tree_marker.txt");
+    // 直接子进程（cmd/sh）在等 ping/sleep；marker 由它的子进程在 5 秒后写
+    #[cfg(windows)]
+    let command = format!(
+        "ping -n 6 127.0.0.1 >nul && echo done>\"{}\"",
+        marker.display()
+    );
+    #[cfg(not(windows))]
+    let command = format!("sleep 5 && echo done > \"{}\"", marker.display());
+
+    let start = std::time::Instant::now();
+    let err = with_test_workspace(
+        dir.path(),
+        RunCommand::new(None).execute(serde_json::json!({
+            "command": command,
+            "timeout": 1
+        })),
+    )
+    .await
+    .expect_err("超时必须返回错误");
+    assert!(err.to_string().contains("命令超时"), "实际错误: {err}");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(3),
+        "超时应立即返回"
+    );
+
+    // 等过子进程原本的写入时刻：进程树被杀 → marker 不应出现
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    assert!(
+        !marker.exists(),
+        "超时后孙进程应被一起杀掉，不应写出 marker"
+    );
+}
+
+/// 项 2：read_file 内容缓存——同文件第二次读命中；文件改动后失效并返回新内容
+#[tokio::test]
+async fn test_read_file_content_cache_hit_and_invalidation() {
+    clear_file_cache();
+    let dir = tempfile::tempdir().expect("创建临时目录失败");
+    let file = dir.path().join("cache_target.txt");
+    std::fs::write(&file, "alpha-content\n").unwrap();
+    let path = file.to_string_lossy().to_string();
+
+    let first = with_test_workspace(
+        dir.path(),
+        ReadFile.execute(serde_json::json!({ "path": path })),
+    )
+    .await
+    .expect("首次读取应成功");
+    assert_eq!(
+        file_cache_stats(),
+        (0, 1),
+        "首次读取应为 miss"
+    );
+
+    let second = with_test_workspace(
+        dir.path(),
+        ReadFile.execute(serde_json::json!({ "path": path })),
+    )
+    .await
+    .expect("第二次读取应成功");
+    assert_eq!(file_cache_stats(), (1, 1), "第二次读取应命中缓存");
+    assert_eq!(first, second, "命中缓存的输出应与首次一致");
+    assert!(second.contains("alpha-content"));
+
+    // 修改文件（size 与 mtime 都变）→ 不能命中旧缓存
+    std::fs::write(&file, "beta-content-longer\n").unwrap();
+    let third = with_test_workspace(
+        dir.path(),
+        ReadFile.execute(serde_json::json!({ "path": path })),
+    )
+    .await
+    .expect("改动后读取应成功");
+    assert_eq!(file_cache_stats(), (1, 2), "文件改动后应重新读盘");
+    assert!(third.contains("beta-content-longer"), "应返回新内容: {third}");
+}
+
 /// M8：受保护文件检查必须看穿 `$VAR` / `${VAR}` / `%VAR%` / `~` 写法
 #[test]
 fn test_command_reads_protected_file_expands_vars_and_home() {

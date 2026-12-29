@@ -1,8 +1,7 @@
 //! 文件系统工具：read_file / search_content / read_pdf / glob / write_file
 
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::OnceLock;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 
 use async_trait::async_trait;
@@ -31,6 +30,152 @@ fn parse_range(range: &str) -> Option<(usize, usize)> {
         return None;
     }
     Some((start, end))
+}
+
+// ---------------------------------------------------------------------------
+// read_file 的内容缓存（LRU）
+//
+// key = (解析后的绝对路径, mtime, 文件大小) —— 文件一改（mtime/size 变）自然不命中；
+// 容量双上限：条数 64 + 总字节 8MB（大文件超预算直接不缓存）。
+// 只缓存原始文本，行号/head/tail/range 的切片逻辑仍每次执行，语义不变。
+// ---------------------------------------------------------------------------
+
+/// 最多缓存多少个文件内容
+const FILE_CACHE_CAPACITY: usize = 64;
+/// 缓存内容总字节上限（8MB）
+const FILE_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct FileCacheKey {
+    path: String,
+    mtime: std::time::SystemTime,
+    size: u64,
+}
+
+struct FileCacheState {
+    map: lru::LruCache<FileCacheKey, Arc<String>>,
+    bytes: usize,
+    hits: u64,
+    misses: u64,
+}
+
+static FILE_CACHE: LazyLock<Mutex<FileCacheState>> = LazyLock::new(|| {
+    Mutex::new(FileCacheState {
+        map: lru::LruCache::new(
+            std::num::NonZeroUsize::new(FILE_CACHE_CAPACITY).expect("容量常量非 0"),
+        ),
+        bytes: 0,
+        hits: 0,
+        misses: 0,
+    })
+});
+
+/// 缓存统计：`(hits, misses)`（测试/诊断用；不改变 read_file 输出）
+pub fn file_cache_stats() -> (u64, u64) {
+    let guard = FILE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    (guard.hits, guard.misses)
+}
+
+/// 清空缓存并归零统计（测试隔离用）
+pub fn clear_file_cache() {
+    let mut guard = FILE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    guard.map.clear();
+    guard.bytes = 0;
+    guard.hits = 0;
+    guard.misses = 0;
+}
+
+/// 让某路径的所有缓存条目失效（write_file 写成功后调用）
+pub fn invalidate_file_cache(path: &str) {
+    let mut guard = FILE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let stale: Vec<FileCacheKey> = guard
+        .map
+        .iter()
+        .filter(|(k, _)| k.path == path)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for key in stale {
+        if let Some(old) = guard.map.pop(&key) {
+            guard.bytes = guard.bytes.saturating_sub(old.len());
+        }
+    }
+}
+
+/// 查缓存（命中则记 hits，并刷新 LRU 顺序）
+fn cache_lookup(key: &FileCacheKey) -> Option<Arc<String>> {
+    let mut guard = FILE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let hit = guard.map.get(key).cloned();
+    if hit.is_some() {
+        guard.hits += 1;
+    } else {
+        guard.misses += 1;
+    }
+    hit
+}
+
+/// 入缓存（超过字节预算的文件不缓存；超条数/字节时按 LRU 淘汰）
+fn cache_store(key: FileCacheKey, content: Arc<String>) {
+    let len = content.len();
+    if len > FILE_CACHE_MAX_BYTES {
+        return;
+    }
+    let mut guard = FILE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(old) = guard.map.pop(&key) {
+        guard.bytes = guard.bytes.saturating_sub(old.len());
+    }
+    // 淘汰到头（条数由 LruCache 保证，字节由这里保证）
+    while guard.bytes + len > FILE_CACHE_MAX_BYTES {
+        match guard.map.pop_lru() {
+            Some((_, old)) => guard.bytes = guard.bytes.saturating_sub(old.len()),
+            None => break,
+        }
+    }
+    guard.map.put(key, Arc::clone(&content));
+    guard.bytes += len;
+}
+
+/// 读文件内容：同 (路径, mtime, size) 命中缓存，否则读盘并入缓存
+async fn read_file_cached(path: &str) -> Result<Arc<String>, ToolError> {
+    let key = match tokio::fs::metadata(path).await {
+        Ok(meta) if meta.is_file() => Some(FileCacheKey {
+            path: path.to_string(),
+            mtime: meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+            size: meta.len(),
+        }),
+        // 不存在 / 目录 / 元数据不可读：交给 read_to_string 保持原有错误语义
+        _ => None,
+    };
+
+    if let Some(key) = key.as_ref() {
+        if let Some(hit) = cache_lookup(key) {
+            return Ok(hit);
+        }
+    }
+
+    let content = tokio::fs::read_to_string(path)
+        .await
+        .map_err(ToolError::Io)?;
+    let arc = Arc::new(content);
+    // 读取后再取一次元数据：读到的是这份内容对应的 (mtime, size)
+    if let (Some(mut key), Ok(meta)) = (key, tokio::fs::metadata(path).await) {
+        if meta.is_file() {
+            key.mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            key.size = meta.len();
+            cache_store(key, Arc::clone(&arc));
+        }
+    } else if let Ok(meta) = tokio::fs::metadata(path).await {
+        if meta.is_file() {
+            cache_store(
+                FileCacheKey {
+                    path: path.to_string(),
+                    mtime: meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+                    size: meta.len(),
+                },
+                Arc::clone(&arc),
+            );
+        }
+    }
+    Ok(arc)
 }
 
 pub struct ReadFile;
@@ -71,28 +216,28 @@ impl Tool for ReadFile {
             )));
         }
 
-        let content = tokio::fs::read_to_string(&path)
-            .await
-            .map_err(ToolError::Io)?;
+        // 内容走进程内 LRU（key = 路径 + mtime + size）；输出/参数/错误语义不变
+        let content = read_file_cached(&path).await?;
+        let text: &str = content.as_str();
 
         let head = args.get("head").and_then(|v| v.as_u64());
         let tail = args.get("tail").and_then(|v| v.as_u64());
         let range = args.get("range").and_then(|v| v.as_str());
 
         let result = if let Some(n) = head {
-            content
+            text
                 .lines()
                 .take(n as usize)
                 .collect::<Vec<_>>()
                 .join("\n")
         } else if let Some(n) = tail {
-            let lines: Vec<&str> = content.lines().collect();
+            let lines: Vec<&str> = text.lines().collect();
             let len = lines.len();
             lines[len.saturating_sub(n as usize)..].join("\n")
         } else if let Some(range_str) = range {
             // 解析 range 参数，格式如 "50-100"
             if let Some((start, end)) = parse_range(range_str) {
-                let lines: Vec<&str> = content.lines().collect();
+                let lines: Vec<&str> = text.lines().collect();
                 let total = lines.len();
                 let s = start.saturating_sub(1).min(total);
                 let e = end.min(total).max(s);
@@ -103,7 +248,7 @@ impl Tool for ReadFile {
                 )));
             }
         } else {
-            content
+            text.to_string()
         };
 
         Ok(format!("[{path}] ({} 字节)\n{result}", result.len()))
@@ -584,6 +729,8 @@ impl Tool for WriteFile {
 
         // 原子写入：先写 tmp 文件再 rename，避免崩溃时产生损坏文件
         atomic_write_with_tmp(&path, ".write_file.tmp", content.as_bytes()).await?;
+        // 写后立刻让内容缓存失效：同一秒内「写 → 读」也能读到新内容
+        invalidate_file_cache(&path);
 
         Ok(format!("已写入 {} ({} 字节)", path, content.len()))
     }

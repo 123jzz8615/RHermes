@@ -1,5 +1,6 @@
 //! 命令执行工具：run_command / get_current_time
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -14,6 +15,62 @@ use super::workspace::current_workspace;
 // ---------------------------------------------------------------------------
 // run_command — 非并行安全（副作用）
 // ---------------------------------------------------------------------------
+
+/// 直接子进程退出后，等输出管道自然 EOF 的宽限时间。
+///
+/// 被执行的命令可能留下「孤儿管道」：后台孙进程继承了 stdout/stderr，直接子进程
+/// （cmd.exe / sh）退出后管道仍不 EOF。旧实现用 `Command::output()` 会一直等，
+/// 把一次 run_command 拖到超时（几十秒）。这里只等这么短，到期就杀进程树。
+const ORPHAN_PIPE_GRACE: Duration = Duration::from_millis(250);
+
+/// 杀掉整棵进程树（直接子进程 + 它留下的后台孙进程）
+///
+/// - Windows：`taskkill /PID <pid> /T /F`（tree kill，免新依赖）
+/// - Unix：run_command 用 `process_group(0)` 让子进程自成进程组，负 pid 即整组 SIGKILL
+async fn kill_process_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("taskkill");
+        c.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        c
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("kill");
+        c.args(["-9", &format!("-{pid}")]);
+        c
+    };
+    let _ = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await;
+}
+
+/// 后台把 pipe 读到共享缓冲：grace 到期时也能保留已经读到的输出
+fn spawn_pipe_reader<R>(mut reader: R, buf: Arc<Mutex<Vec<u8>>>) -> tokio::task::JoinHandle<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut chunk = [0u8; 8192];
+        loop {
+            match reader.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if let Ok(mut guard) = buf.lock() {
+                        guard.extend_from_slice(&chunk[..n]);
+                    }
+                }
+            }
+        }
+    })
+}
 
 pub struct RunCommand {
     proxy_url: Option<String>,
@@ -122,21 +179,88 @@ impl Tool for RunCommand {
             cmd.current_dir(&cwd);
         }
 
-        // 超时/取消时 `output()` 的 future 会被丢弃，其内部的 Child 随之 drop：
-        // kill_on_drop 保证子进程收到 kill，不留仍持有密钥环境变量的孤儿进程
-        // （与 hooks.rs 的进程外 churn 口径一致）。
-        cmd.kill_on_drop(true);
-        let output = tokio::time::timeout(Duration::from_secs(timeout), cmd.output())
-            .await
-            .map_err(|_| {
-                ToolError::ExecutionFailed(format!("命令超时（{timeout}s），子进程已终止"))
-            })?
+        // 自己 spawn + 分别读 stdout/stderr：不再让 `Command::output()` 死等管道 EOF。
+        // kill_on_drop 兜底（超时/取消时 Child 被 drop 也会发 kill）。
+        cmd.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        {
+            // 子进程自成进程组：kill(-pid) 能一次杀掉它和它留下的后台进程
+            cmd.process_group(0);
+        }
+
+        let mut child = cmd
+            .spawn()
             .map_err(|e| ToolError::ExecutionFailed(format!("命令执行失败: {e}")))?;
+        let pid = child.id().unwrap_or(0);
+
+        let stdout_buf = Arc::new(Mutex::new(Vec::new()));
+        let stderr_buf = Arc::new(Mutex::new(Vec::new()));
+        let mut out_reader = child
+            .stdout
+            .take()
+            .map(|s| spawn_pipe_reader(s, Arc::clone(&stdout_buf)));
+        let mut err_reader = child
+            .stderr
+            .take()
+            .map(|s| spawn_pipe_reader(s, Arc::clone(&stderr_buf)));
+
+        // 等直接子进程退出（总超时口径不变）
+        let status = match tokio::time::timeout(Duration::from_secs(timeout), child.wait()).await {
+            Ok(Ok(status)) => status,
+            Ok(Err(e)) => {
+                kill_process_tree(pid).await;
+                return Err(ToolError::ExecutionFailed(format!("命令执行失败: {e}")));
+            }
+            Err(_) => {
+                // 超时：杀整棵树（含孙进程），文案保持兼容
+                kill_process_tree(pid).await;
+                let _ = child.kill().await;
+                return Err(ToolError::ExecutionFailed(format!(
+                    "命令超时（{timeout}s），子进程已终止"
+                )));
+            }
+        };
+
+        // 直接子进程已退出，但管道可能仍被后台孙进程持有（孤儿管道）：
+        // 只给 ORPHAN_PIPE_GRACE 让管道自然 EOF；到期就杀树并停止读。
+        let mut orphans_killed = false;
+        {
+            let joined = tokio::time::timeout(ORPHAN_PIPE_GRACE, async {
+                if let Some(handle) = out_reader.as_mut() {
+                    let _ = handle.await;
+                }
+                if let Some(handle) = err_reader.as_mut() {
+                    let _ = handle.await;
+                }
+            })
+            .await;
+            if joined.is_err() {
+                if let Some(handle) = out_reader.take() {
+                    handle.abort();
+                }
+                if let Some(handle) = err_reader.take() {
+                    handle.abort();
+                }
+                kill_process_tree(pid).await;
+                orphans_killed = true;
+            }
+        }
+
+        let stdout_bytes = stdout_buf
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let stderr_bytes = stderr_buf
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
 
         let mut result = String::new();
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&stdout_bytes);
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
 
         if !stdout.is_empty() {
             result.push_str(&format!("[stdout]\n{stdout}"));
@@ -144,11 +268,14 @@ impl Tool for RunCommand {
         if !stderr.is_empty() {
             result.push_str(&format!("[stderr]\n{stderr}"));
         }
-        if !output.status.success() {
+        if !status.success() {
             result.push_str(&format!(
                 "\n[退出码: {}]",
-                output.status.code().unwrap_or(-1)
+                status.code().unwrap_or(-1)
             ));
+        }
+        if orphans_killed {
+            result.push_str("\n[残留子进程占用输出管道，已强制结束（输出可能不完整）]");
         }
 
         if result.is_empty() {
