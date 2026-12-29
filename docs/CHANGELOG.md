@@ -16,6 +16,11 @@
   - 同步更新 README「项目状态」统计（96 文件 / 57,317 行 → 116 文件 / 57,497 行）与「近期亮点」。
 
 ### 新增
+- **安装/初始化可逆（2026-12-29）**：新增 `src/install_ops.rs` 统一处理「覆盖前备份 / dry-run / 卸载」。
+  - `rhermes init --dry-run`：只打印将写入的 `config.toml` / `.env` 与备份目标，不进入向导、不联网、不落盘（退出码 0）；`rhermes init --uninstall [--dry-run]`：只删生成器产出——`config.toml` 必须带「# RHermes 配置文件」头部，`.env` 仅在所有键都属于 RHermes 管理集合时删除（含用户 `secret set` 的自有键就保留），数据目录（记忆/技能/会话）一律保留。
+  - 覆盖前自动备份：`init`（config.toml + .env）、`config save`、`mcp import`、`mcp setup`、`mcp remove` 写之前备份到 `<path>.bak`，占用则 `.bak.1` / `.bak.2` …，输出里说明备份路径。
+  - `rhermes mcp import <file> --dry-run`：只打印将导入/覆盖/跳过的 Server 与备份目标；`rhermes mcp remove <name> --dry-run`：只打印将删除的条目（删除只移除指定 Server，不碰其它条目）。
+  - 默认行为不变（不传 flag 原样执行）；新增 8 项单测（备份路径序列 / 备份保留旧内容 / 卸载只删自家文件 / 卸载 dry-run 不删 / init 写入计划 / mcp import dry-run 不落盘 / 覆盖前备份 / remove 只删目标）。
 - **web_fetch 结构化摘要 + `section` 取节 + 页面缓存（2026-12-29）**：HTML 不再整页塞给模型——默认返回「标题 / 总字符数 / H1–H3 大纲（编号 + 标题 + 该节字符数）/ 开头正文（总预算 3800 字符）/ 取节提示」，新增 `section=<n>` 参数取某节全文（仍按 max_chars 截断，越界报「section 越界：共 N 节（1..N）」）。解析结果按 URL 缓存（TTL 1 小时 / LRU 32 条），二次取节或重复抓同页不再下载。`<untrusted>` 包裹、SSRF/重定向校验、超时与错误文案、非 HTML 行为保持不变；解析/大纲/摘要/缓存均为纯函数并有 5 项单测。
 - **`rhermes mcp serve`：RHermes 作为 MCP server（2026-12-29）**：stdio JSON-RPC 2.0（一行一条消息），支持 `initialize` / `notifications/initialized` / `ping` / `tools/list` / `tools/call`，未知方法 `-32601`、坏 JSON `-32700`。只暴露只读白名单（`read_file` / `search_content` / `glob` / `web_search` / `web_fetch` / `get_current_time` / `skill_list` / `kb_list`），**不含** run_command / run_commands / write_file / 插件等写或执行工具；`inputSchema` 由现有 `ParamDef` 转 JSON Schema。5 项进程内 handler 测试 + 真实进程冒烟（initialize / tools/list）。客户端配置：`{"mcpServers":{"rhermes":{"command":"rhermes","args":["mcp","serve"]}}}`。
 - **run_commands 批量命令工具（2026-12-29，内置工具 38 → 39）**：`commands` 支持字符串数组或 `{cmd, timeout}` 对象，默认并行 4 条（`parallel: false` 可串行），返回 JSON：每条 `index` / `exit_code` / `duration_ms` / `truncated` / `output`（输出保留末尾 1800 字符 + 截断标记）。任一条命令先过 `check_command_security` / `check_command_hard`，被拒则整批拒绝；工具本身在 approval 分级表中为 Exec 档，进入 `批量命令` 关键词组。描述里明确「并行、互不保证顺序与隔离」。

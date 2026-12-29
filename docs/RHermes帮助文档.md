@@ -11,7 +11,7 @@
 > | 已修正的偏差明细 | `docs/doc-code-audit-report.md` |
 >
 > 已知与现版的主要出入举例：
-> - 规模：v0.3.0 的「54+ 文件」→ 现 **121 个 `.rs` / 64,689 行**（v0.8.7，`wc -l` 口径，权威数字见 `docs/codegraph.md`）
+> - 规模：v0.3.0 的「54+ 文件」→ 现 **122 个 `.rs` / 65,219 行**（v0.8.7，`wc -l` 口径，权威数字见 `docs/codegraph.md`）
 > - 工具：「内置工具仍为 17 个」→ 现 **39 个**（含 `kb_*` / Office / liteparse / BCP / `run_plugin`）
 > - Provider：v0.3.0 写「加权轮询」一度实为主 provider 优先；现版为 **多 Provider 平滑加权轮询 + 熔断**（`weight` 经 `[providers.<name>].weight` 可配）
 > - 本文未涵盖：`/learn` 知识库学习、Jev 判断层（D18）、Gateway 通道扩展
@@ -77,6 +77,9 @@ RHermes 是一个**终端 AI 编码 Agent**，基于 Rust 构建，支持多种 
 | `rhermes gateway setup` | Gateway 配置向导 |
 | `rhermes mcp setup` | MCP Server 配置向导 |
 | `rhermes mcp list` | 列出已配置的 MCP Server |
+| `rhermes init --dry-run` | 只打印 init 将写入/备份哪些文件，不落盘（退出码 0） |
+| `rhermes init --uninstall [--dry-run]` | 卸载 init 生成的文件（config.toml 需带生成器头部；.env 仅在只含管理键时删除；数据目录保留） |
+| `rhermes mcp remove <name> --dry-run` | 只打印将删除的 MCP Server 与备份目标，不落盘 |
 | `rhermes mcp serve` | **作为 MCP server** 运行（stdio JSON-RPC，仅暴露只读工具；客户端配 `{"mcpServers":{"rhermes":{"command":"rhermes","args":["mcp","serve"]}}}`） |
 | `rhermes mcp import <file>` | 从 JSON 文件导入 MCP Server |
 | `rhermes mcp remove <name>` | 移除 MCP Server |

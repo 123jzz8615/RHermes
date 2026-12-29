@@ -39,6 +39,8 @@ cargo build --release
 
 # 初始化 — 只需要配个 API Key
 ./rhermes init
+./rhermes init --dry-run        # 只打印将写入/备份哪些文件，不落盘
+./rhermes init --uninstall      # 卸载 init 生成的 config.toml/.env（保留数据目录与用户自有键）
 
 # 开打
 ./rhermes
@@ -204,9 +206,9 @@ TYPESAFE_API_KEY=your-key        # 启用判断层才需要
 | 指标 | 值 |
 |------|:---|
 | 版本 | **v0.8.7**（2026-12-12 发布；v0.8.4–v0.8.7 tag 均已推送远端） |
-| 代码规模 | 121 个 `.rs` 文件（64,689 行，`src/` 目录 wc -l 口径；2026-12-29 统计） |
+| 代码规模 | 122 个 `.rs` 文件（65,219 行，`src/` 目录 wc -l 口径；2026-12-29 统计） |
 | 内置工具 | 39 个（+ 条件注册 `run_plugin`、`wasm_*`、`mcp__*`） |
-| 测试 | 实测 806 个通过（804 lib 单测 + 2 kb_e2e 集成；另有 3 个 jev 集成测试默认 `#[ignore]`，需真实凭证） |
+| 测试 | 实测 814 个通过（812 lib 单测 + 2 kb_e2e 集成；另有 3 个 jev 集成测试默认 `#[ignore]`，需真实凭证） |
 | 顶层模块 | 14 个目录 + `debug.rs` / `lib.rs` / `main.rs` |
 | 支持渠道 | TUI / 微信 / 企业微信 / Telegram / QQ（QQ 仅 gateway 模式） |
 | 可执行程序 | rhermes |

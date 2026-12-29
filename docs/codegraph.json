@@ -2,10 +2,10 @@
   "version": "0.8.7",
   "generated": "2026-12-29",
   "totals": {
-    "files": 121,
-    "lines": 64689,
-    "pub_fns": 650,
-    "tests": 808,
+    "files": 122,
+    "lines": 65219,
+    "pub_fns": 658,
+    "tests": 816,
     "traits": [
       "Approver",
       "Channel",
@@ -107,13 +107,21 @@
     },
     "init": {
       "files": 1,
-      "lines": 917,
+      "lines": 930,
       "pub_fns": 1,
       "tests": 1,
       "traits": [],
       "deps": [
         "core"
       ]
+    },
+    "install_ops": {
+      "files": 1,
+      "lines": 309,
+      "pub_fns": 7,
+      "tests": 5,
+      "traits": [],
+      "deps": []
     },
     "judge": {
       "files": 3,
@@ -135,7 +143,7 @@
     },
     "lib": {
       "files": 1,
-      "lines": 1042,
+      "lines": 1079,
       "pub_fns": 3,
       "tests": 3,
       "traits": [],
@@ -155,9 +163,9 @@
     },
     "mcp": {
       "files": 9,
-      "lines": 3059,
-      "pub_fns": 64,
-      "tests": 27,
+      "lines": 3230,
+      "pub_fns": 65,
+      "tests": 30,
       "traits": [
         "McpResourceSource"
       ],
@@ -926,7 +934,7 @@
       "tests": 0
     },
     "init.rs": {
-      "lines": 917,
+      "lines": 930,
       "deps": [
         "core"
       ],
@@ -935,6 +943,17 @@
       "pub_structs": [],
       "pub_traits": [],
       "tests": 1
+    },
+    "install_ops.rs": {
+      "lines": 309,
+      "deps": [],
+      "mods": [],
+      "pub_fns": 7,
+      "pub_structs": [
+        "InitAction"
+      ],
+      "pub_traits": [],
+      "tests": 5
     },
     "judge/client.rs": {
       "lines": 227,
@@ -1055,7 +1074,7 @@
       "tests": 7
     },
     "lib.rs": {
-      "lines": 1042,
+      "lines": 1079,
       "deps": [
         "channel",
         "core",
@@ -1070,6 +1089,7 @@
         "acp",
         "gateway",
         "init",
+        "install_ops",
         "judge",
         "knowledge",
         "mcp",
@@ -1134,15 +1154,15 @@
       "tests": 0
     },
     "mcp/import.rs": {
-      "lines": 331,
+      "lines": 500,
       "deps": [
         "core"
       ],
       "mods": [],
-      "pub_fns": 2,
+      "pub_fns": 3,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 4
+      "tests": 7
     },
     "mcp/mod.rs": {
       "lines": 25,
@@ -1176,7 +1196,7 @@
       "tests": 5
     },
     "mcp/setup.rs": {
-      "lines": 244,
+      "lines": 246,
       "deps": [
         "core"
       ],

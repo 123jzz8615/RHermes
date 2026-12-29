@@ -8,10 +8,10 @@
 
 | 指标 | 值 |
 |------|-----|
-| 源文件 | 121 |
-| 总行数 | 64,689 |
-| pub fn | 650 |
-| 单元测试 | 808 |
+| 源文件 | 122 |
+| 总行数 | 65,219 |
+| pub fn | 658 |
+| 单元测试 | 816 |
 | 核心 trait | Approver · Channel · EventSink · McpResourceSource · Plugin · SearchEngine · Tool · Transport · WeComStreamApi |
 
 > 「单元测试」= `src/` 内 `#[test]` / `#[tokio::test]` 属性的**静态计数**，
@@ -30,6 +30,7 @@ graph TD
     debug["debug<br/>1f/0k行"]
     gateway["gateway<br/>2f/0k行"]
     init["init<br/>1f/0k行"]
+    install_ops["install_ops<br/>1f/0k行"]
     judge["judge<br/>3f/0k行"]
     knowledge["knowledge<br/>5f/2k行"]
     lib["lib<br/>1f/1k行"]
@@ -97,17 +98,18 @@ graph TD
 | `tui/` | 16 | 9,918 | 82 | 180 | — | agent, api, channel, core, knowledge, tools |
 | `core/` | 12 | 7,305 | 104 | 117 | — | tui |
 | `channel/` | 12 | 4,750 | 49 | 34 | Channel, WeComStreamApi | agent, api, core |
-| `mcp/` | 9 | 3,059 | 64 | 27 | McpResourceSource | core, tools |
+| `mcp/` | 9 | 3,230 | 65 | 30 | McpResourceSource | core, tools |
 | `knowledge/` | 5 | 2,806 | 42 | 38 | — | — |
 | `acp/` | 4 | 1,752 | 11 | 7 | — | agent, api, core, mcp, tools |
 | `provider/` | 4 | 1,671 | 15 | 18 | Transport | api, core |
 | `api/` | 1 | 1,192 | 11 | 11 | — | core, provider |
-| `lib/` | 1 | 1,042 | 3 | 3 | — | channel, core, tui |
+| `lib/` | 1 | 1,079 | 3 | 3 | — | channel, core, tui |
 | `gateway/` | 2 | 953 | 2 | 0 | — | channel, core |
-| `init/` | 1 | 917 | 1 | 1 | — | core |
+| `init/` | 1 | 930 | 1 | 1 | — | core |
 | `plugin/` | 4 | 768 | 16 | 11 | Plugin | tools |
 | `judge/` | 3 | 724 | 17 | 10 | — | core |
 | `debug/` | 1 | 351 | 8 | 6 | — | — |
+| `install_ops/` | 1 | 309 | 7 | 5 | — | — |
 | `scheduler/` | 1 | 237 | 2 | 1 | — | agent, channel, core, provider, tools |
 | `main/` | 1 | 4 | 0 | 0 | — | — |
 
@@ -139,6 +141,7 @@ graph TD
 - **plugin/**: `ExtismPlugin`, `PluginRouter`, `SkillMdPlugin`, `PluginDescriptor`, `PluginSource`, `PluginOutput`, `PluginError`, `PluginEntry`, `RegistryToml`, `WasmSandboxConfig`
 - **judge/**: `JudgeError`, `JudgeClient`, `Judge`, `Question`, `JudgeRequest`, `TypedAnswer`, `JudgeUsage`, `JudgeResponse`
 - **debug/**: `DebugEntry`, `SessionDebug`, `DebugStats`, `DebugError`
+- **install_ops/**: `InitAction`
 - **scheduler/**: `SchedulerShared`, `Scheduler`
 
 ## 大文件 Top 15
@@ -157,6 +160,6 @@ graph TD
 | `tui/commands.rs` | 1,266 | 0 | 0 |
 | `api/mod.rs` | 1,192 | 11 | 11 |
 | `channel/wechat/mod.rs` | 1,099 | 3 | 8 |
+| `lib.rs` | 1,079 | 3 | 3 |
 | `agent/skill.rs` | 1,051 | 30 | 14 |
 | `tui/theme.rs` | 1,045 | 12 | 21 |
-| `lib.rs` | 1,042 | 3 | 3 |
