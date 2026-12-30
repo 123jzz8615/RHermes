@@ -158,20 +158,22 @@ pub fn create_transport(
             transport_config.api.base_url = base_url;
             transport_config.api.model = model;
             transport_config.api_key = api_key;
+            // 安全：不打印任何 key 片段（默认日志会 append 到 rhermes.log）；
+            // 只给出长度与不可逆的短指纹，便于排查"用错 key"而不泄露内容。
+            let key = &transport_config.api_key;
+            let fingerprint = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                key.hash(&mut h);
+                format!("{:08x}", (h.finish() as u32))
+            };
             tracing::info!(
-                "[主 Transport] provider={}, base_url={}, model={}, api_key={}",
+                "[主 Transport] provider={}, base_url={}, model={}, api_key_len={}, api_key_fp={}",
                 provider_name,
                 transport_config.api.base_url,
                 transport_config.api.model,
-                if transport_config.api_key.len() > 8 {
-                    format!(
-                        "{}...{}",
-                        &transport_config.api_key[..4],
-                        &transport_config.api_key[transport_config.api_key.len() - 4..]
-                    )
-                } else {
-                    "(empty)".to_string()
-                }
+                key.chars().count(),
+                fingerprint
             );
             Arc::new(DeepSeekTransport::new(&transport_config))
         }

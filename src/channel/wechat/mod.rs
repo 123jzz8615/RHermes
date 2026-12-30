@@ -592,6 +592,16 @@ impl WeChatChannel {
         }
         if let Err(e) = std::fs::write(&path, token) {
             tracing::warn!("WeChat: 保存 token 到文件失败: {e}");
+        } else {
+            // 凭据文件权限收紧为仅 owner 可读写（与 secrets.rs 一致）
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                {
+                    tracing::warn!("WeChat: 设置 token 文件权限 0600 失败: {e}");
+                }
+            }
         }
     }
 

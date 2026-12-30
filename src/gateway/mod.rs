@@ -3,6 +3,7 @@
 //! 无 TUI 的后台运行模式，通过 Channel 系统连接微信/企业微信等外部通道。
 //! 支持 start/stop/status/channel 子命令管理。
 
+mod lanes;
 mod setup;
 
 use std::path::Path;
@@ -33,6 +34,70 @@ pub async fn handle_command(cmd: GatewayCommand, config_path: &Path) -> Result<(
     }
 }
 
+/// 每条 lane 的入站队列容量（有界，防止无限堆积内存）
+const GATEWAY_LANE_CAPACITY: usize = 32;
+/// lane 空闲多久后回收（重新来消息会自动重建）
+const GATEWAY_LANE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// 按字符（不是字节）截断，避免中文/emoji 落在多字节边界导致 panic
+pub(crate) fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let head: String = s.chars().take(max).collect();
+    format!("{head}...")
+}
+
+/// 进程是否存活（按 PID）。POSIX 用 `kill -0`（只探测不发送信号）。
+fn process_running(pid: &str) -> bool {
+    if pid.is_empty() || !pid.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains(pid))
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", pid])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+}
+
+/// 结束进程（按 PID）。Windows 强杀；POSIX 先 TERM（守护进程可自行清理）。
+fn terminate_process(pid: &str) -> Result<bool, String> {
+    if pid.is_empty() || !pid.chars().all(|c| c.is_ascii_digit()) {
+        return Err(format!("非法 PID: {pid}"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("taskkill")
+            .args(["/F", "/PID", pid])
+            .status()
+            .map(|s| s.success())
+            .map_err(|e| format!("停止进程失败: {e}"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new("kill")
+            .args(["-TERM", pid])
+            .status()
+            .map(|s| s.success())
+            .map_err(|e| format!("停止进程失败: {e}"))
+    }
+}
+
 /// 启动 Gateway 守护进程
 async fn gateway_start(config_path: &Path) -> Result<(), String> {
     let config = Config::load(config_path).map_err(|e| format!("配置加载失败: {e}"))?;
@@ -42,17 +107,8 @@ async fn gateway_start(config_path: &Path) -> Result<(), String> {
     let pid_file = path_mgr.resolve_runtime_path(&config.gateway.pid_file);
     if let Ok(pid_str) = std::fs::read_to_string(&pid_file) {
         let pid = pid_str.trim();
-        if !pid.is_empty() {
-            // 在 Windows 上检查进程是否存在
-            let check = std::process::Command::new("tasklist")
-                .args(["/FI", &format!("PID eq {}", pid), "/NH"])
-                .output();
-            if let Ok(output) = check {
-                let out = String::from_utf8_lossy(&output.stdout);
-                if out.contains(pid) {
-                    return Err(format!("Gateway 已在运行中 (PID: {})", pid));
-                }
-            }
+        if !pid.is_empty() && process_running(pid) {
+            return Err(format!("Gateway 已在运行中 (PID: {pid})"));
         }
     }
 
@@ -254,11 +310,7 @@ async fn gateway_start(config_path: &Path) -> Result<(), String> {
             let status_line = format!("{icon} {} {}", st.name, detail);
             tracing::info!("通道状态: {}", status_line);
             if let Some(e) = &st.last_error {
-                let trunc = if e.len() > 40 {
-                    format!("{}...", &e[..40])
-                } else {
-                    e.clone()
-                };
+                let trunc = truncate_chars(e, 40);
                 println!("│    └ 错误: {}", trunc);
                 tracing::error!("通道 {} 错误: {}", st.name, trunc);
             }
@@ -361,10 +413,11 @@ async fn gateway_start(config_path: &Path) -> Result<(), String> {
         // 车道任务只在「快段」（命令拦截 / 建会话 / 签到）短暂持有路由器锁，
         // 慢段（LLM 回合）在锁外执行。
         let router = Arc::new(tokio::sync::Mutex::new(router));
-        let mut lanes: std::collections::HashMap<
-            String,
-            tokio::sync::mpsc::UnboundedSender<crate::channel::InboundMessage>,
-        > = std::collections::HashMap::new();
+        // 分车道：同 key 串行、异 key 并发；队列有界、空闲回收、可取消当前回合。
+        let mut lanes: lanes::LaneHub<crate::channel::InboundMessage> = lanes::LaneHub::new(
+            GATEWAY_LANE_CAPACITY,
+            GATEWAY_LANE_IDLE_TIMEOUT,
+        );
         while let Some(inbound) = inbound_rx.recv().await {
             tracing::info!(
                 "[Gateway] 收到消息 [{}]: {}",
@@ -372,24 +425,26 @@ async fn gateway_start(config_path: &Path) -> Result<(), String> {
                 inbound.content
             );
             let key = format!("{}:{}", inbound.channel, inbound.chat_id);
-            let tx = lanes
-                .entry(key)
-                .or_insert_with(|| {
-                    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-                    let router = Arc::clone(&router);
-                    tokio::spawn(async move {
-                        while let Some(inbound) = rx.recv().await {
-                            let turn = { router.lock().await.checkout_turn(inbound).await };
-                            if let Some(mut turn) = turn {
-                                turn.run().await;
-                                router.lock().await.finish_turn(turn).await;
-                            }
-                        }
-                    });
-                    tx
-                })
-                .clone();
-            let _ = tx.send(inbound);
+            let router_for_lane = Arc::clone(&router);
+            let outcome = lanes.dispatch(&key, inbound, move |inbound| {
+                let router = Arc::clone(&router_for_lane);
+                async move {
+                    let turn = { router.lock().await.checkout_turn(inbound).await };
+                    if let Some(mut turn) = turn {
+                        turn.run().await;
+                        router.lock().await.finish_turn(turn).await;
+                    }
+                }
+            });
+            match outcome {
+                lanes::DispatchOutcome::QueueFull => {
+                    tracing::warn!("[Gateway] lane {key} 队列已满（容量 {GATEWAY_LANE_CAPACITY}），消息已丢弃");
+                }
+                lanes::DispatchOutcome::Recreated => {
+                    tracing::debug!("[Gateway] lane {key} 已重建");
+                }
+                lanes::DispatchOutcome::Sent => {}
+            }
         }
 
         // 停止状态写入任务
@@ -437,13 +492,10 @@ fn gateway_stop(config_path: &Path) -> Result<(), String> {
 
     tracing::info!("正在停止 Gateway (PID: {})...", pid);
 
-    // Windows 上使用 taskkill
-    let status = std::process::Command::new("taskkill")
-        .args(["/F", "/PID", &pid])
-        .status()
-        .map_err(|e| format!("停止进程失败: {e}"))?;
+    // Windows 用 taskkill /F；POSIX 用 kill -TERM（见 terminate_process）
+    let ok = terminate_process(&pid)?;
 
-    if status.success() {
+    if ok {
         let _ = std::fs::remove_file(&pid_file);
         println!("✅ Gateway 已停止");
     } else {
@@ -466,37 +518,16 @@ fn gateway_status(config_path: &Path) -> Result<(), String> {
     println!("│        RHermes Gateway 运行状态              │");
     println!("├────────────────────────────────────────────┤");
 
-    // 检查进程是否存活
+    // 检查进程是否存活（跨平台：Windows tasklist / POSIX kill -0）
     let process_running = if let Ok(pid_str) = std::fs::read_to_string(&pid_file) {
         let pid = pid_str.trim();
-        #[cfg(target_os = "windows")]
-        {
-            let running = std::process::Command::new("tasklist")
-                .args(["/FI", &format!("PID eq {}", pid), "/NH"])
-                .output()
-                .ok()
-                .and_then(|o| {
-                    let out = String::from_utf8_lossy(&o.stdout);
-                    Some(out.contains(pid))
-                })
-                .unwrap_or(false);
-            if running {
-                println!("│  ▶ 进程:   运行中 (PID: {})", pid);
-            } else {
-                println!("│  ⏹ 进程:   已停止（PID 文件残留）");
-            }
-            running
+        let running = process_running(pid);
+        if running {
+            println!("│  ▶ 进程:   运行中 (PID: {pid})");
+        } else {
+            println!("│  ⏹ 进程:   已停止（PID 文件残留）");
         }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let running = std::path::Path::new(&format!("/proc/{}", pid)).exists();
-            if running {
-                println!("│  ▶ 进程:   运行中 (PID: {})", pid);
-            } else {
-                println!("│  ⏹ 进程:   已停止（PID 文件残留）");
-            }
-            running
-        }
+        running
     } else {
         println!("│  ⏹ 进程:   未运行");
         false
@@ -674,4 +705,34 @@ fn channel_enable_disable(config_path: &Path, name: &str, enable: bool) -> Resul
     println!("✅ 通道「{name}」{action}");
     println!("   （修改已保存到配置，下次 gateway start 生效）");
     Ok(())
+}
+
+#[cfg(test)]
+mod s2_tests {
+    use super::*;
+
+    /// B2：中文错误串按字符截断，不 panic
+    #[test]
+    fn test_truncate_chars_handles_multibyte() {
+        let zh = "通道连接失败：企业微信 bot_secret 无效，请检查 .env 配置后重启网关再试一次";
+        let out = truncate_chars(zh, 10);
+        assert!(out.ends_with("..."), "{out}");
+        assert_eq!(out.chars().count(), 13, "10 字符 + ...: {out}");
+        // 短串原样返回
+        assert_eq!(truncate_chars("短错误", 10), "短错误");
+        // 长 emoji 串不 panic
+        let emoji = "🎉".repeat(50);
+        assert_eq!(truncate_chars(&emoji, 5).chars().count(), 8);
+    }
+
+    /// B1：跨平台进程探测（POSIX 走 kill -0，Windows 走 tasklist）
+    #[test]
+    fn test_process_running_detects_self_and_missing() {
+        let me = std::process::id().to_string();
+        assert!(process_running(&me), "当前进程应被识别为存活");
+        assert!(!process_running("99999999"), "不存在的 PID 应为 false");
+        assert!(!process_running(""), "空 PID 应为 false");
+        assert!(!process_running("abc"), "非法 PID 应为 false");
+        assert!(terminate_process("abc").is_err(), "非法 PID 应报错而不是 panic");
+    }
 }

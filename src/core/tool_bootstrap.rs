@@ -56,6 +56,16 @@ pub async fn ensure_tools(bin_dir: &Path, enabled: bool) -> String {
     if !enabled {
         return "AI 自装工具预检已关闭（agent.bootstrap_tools = false）".into();
     }
+    // 预装逻辑依赖 Windows 的 cmd/PowerShell 与 .exe 安装包：非 Windows 直接跳过，
+    // 避免 `bootstrap_tools = true` 在 Linux/macOS 上每次启动都报"启动安装进程失败"。
+    #[cfg(not(windows))]
+    {
+        let _ = bin_dir;
+        tracing::warn!("AI 自装工具预检仅支持 Windows，当前平台已跳过（请用系统包管理器安装 uv/node）");
+        return "AI 自装工具预检仅支持 Windows，已跳过".into();
+    }
+    #[cfg(windows)]
+    {
     if let Err(e) = std::fs::create_dir_all(bin_dir) {
         return format!("创建 {} 失败: {e}", bin_dir.display());
     }
@@ -94,6 +104,8 @@ pub async fn ensure_tools(bin_dir: &Path, enabled: bool) -> String {
     }
 
     report.join("；")
+    }
+
 }
 
 async fn install(bin_dir: &Path, tool: BootstrapTool) -> Result<String, String> {
@@ -283,5 +295,19 @@ mod tests {
         assert!(err.contains("npm-cli.js"), "got: {err}");
         assert!(!tmp.path().join("npm.cmd").exists(), "不应留下 npm.cmd");
         assert!(!tmp.path().join("npx.cmd").exists(), "不应留下 npx.cmd");
+    }
+
+    /// B9：关闭时返回说明；非 Windows 平台即使开启也明确跳过
+    #[tokio::test]
+    async fn test_ensure_tools_disabled_and_platform_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let msg = ensure_tools(dir.path(), false).await;
+        assert!(msg.contains("已关闭"), "{msg}");
+
+        #[cfg(not(windows))]
+        {
+            let msg = ensure_tools(dir.path(), true).await;
+            assert!(msg.contains("仅支持 Windows"), "{msg}");
+        }
     }
 }

@@ -378,26 +378,127 @@ fn write_allowed_file(
     Ok(content.len())
 }
 
-fn exec_command(_cfg: &HostAccessConfig, cmd: &str) -> Result<String, String> {
-    use std::process::Command;
-    // 简单命令黑名单（与 D14 P0 呼应）
-    let danger = ["rm -rf", "mkfs", "shutdown", "reboot", "format ", "del /f"];
-    let lower = cmd.to_lowercase();
-    if danger.iter().any(|d| lower.contains(d)) {
-        return Err(format!("命令被安全策略拦截: {cmd}"));
+/// 执行插件请求的命令（allow_exec 插件专用）
+///
+/// 安全与资源约束：
+/// - 走与 `run_command` 相同的硬性安全校验（`check_command_security`）：
+///   危险模式 / 命令链 / 受保护文件一律拒绝；
+/// - 使用 `exec_timeout_secs` 配置做真实超时（std 进程 + 轮询 + kill），
+///   不再无限阻塞；
+/// - stdin 断开，避免抢走宿主 TUI 的输入。
+fn exec_command(cfg: &HostAccessConfig, cmd: &str) -> Result<String, String> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    if !cfg.allow_exec {
+        return Err("host_exec 未启用（allow_exec = false）".into());
     }
-    let output = Command::new("sh")
-        .arg("-c")
-        .arg(cmd)
-        .output()
+    super::security::check_command_security(cmd)
+        .map_err(|e| format!("命令被安全策略拦截: {e}"))?;
+
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", cmd]);
+        c
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut command = {
+        let mut c = Command::new("sh");
+        c.args(["-c", cmd]);
+        c
+    };
+
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("执行失败: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    // 用读线程排空管道，避免输出撑满 pipe 缓冲导致子进程阻塞（进而误判超时）。
+    // 注意：超时 kill 只保证直接子进程结束，孙进程可能仍握着管道 → 不能 join 等 EOF，
+    // 否则会再等上几秒。读线程只把数据写进共享缓冲，主线程按需取当前已读内容。
+    use std::sync::{Arc as StdArc, Mutex as StdMutex};
+    let stdout_buf = StdArc::new(StdMutex::new(Vec::<u8>::new()));
+    let stderr_buf = StdArc::new(StdMutex::new(Vec::<u8>::new()));
+    if let Some(mut out) = child.stdout.take() {
+        let buf = StdArc::clone(&stdout_buf);
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut chunk = [0u8; 8192];
+            loop {
+                match out.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if let Ok(mut guard) = buf.lock() {
+                            guard.extend_from_slice(&chunk[..n]);
+                        }
+                    }
+                }
+            }
+        });
+    }
+    if let Some(mut err) = child.stderr.take() {
+        let buf = StdArc::clone(&stderr_buf);
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut chunk = [0u8; 8192];
+            loop {
+                match err.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if let Ok(mut guard) = buf.lock() {
+                            guard.extend_from_slice(&chunk[..n]);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    let timeout = Duration::from_secs(cfg.exec_timeout_secs.max(1));
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {}
+            Err(e) => return Err(format!("等待进程失败: {e}")),
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            timed_out = true;
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    // 给读线程一点时间收尾（不 join：孙进程抓着管道时 join 会卡住）
+    std::thread::sleep(Duration::from_millis(20));
+    let stdout = stdout_buf
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let stderr = stderr_buf
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    if timed_out {
+        return Err(format!(
+            "命令执行超时（{}s），子进程已终止: {}",
+            cfg.exec_timeout_secs,
+            String::from_utf8_lossy(&stdout).trim()
+        ));
+    }
+
+    let status = status.expect("非超时必有状态");
     Ok(serde_json::json!({
-        "success": output.status.success(),
-        "exit_code": output.status.code().unwrap_or(-1),
-        "stdout": stdout.to_string(),
-        "stderr": stderr.to_string(),
+        "success": status.success(),
+        "exit_code": status.code().unwrap_or(-1),
+        "stdout": String::from_utf8_lossy(&stdout).to_string(),
+        "stderr": String::from_utf8_lossy(&stderr).to_string(),
     })
     .to_string())
 }
@@ -477,5 +578,68 @@ mod tests {
         assert!(names.contains(&"host_write_file"));
         assert!(names.contains(&"host_exec"));
         assert!(names.contains(&"host_log"));
+    }
+}
+
+#[cfg(test)]
+mod s2_tests {
+    use super::*;
+
+    fn cfg(allow_exec: bool, timeout: u64) -> HostAccessConfig {
+        HostAccessConfig {
+            allow_exec,
+            exec_timeout_secs: timeout,
+            ..HostAccessConfig::default()
+        }
+    }
+
+    /// B6：allow_exec 关闭时直接拒绝
+    #[test]
+    fn test_host_exec_requires_allow_exec() {
+        let err = exec_command(&cfg(false, 5), "echo hi").unwrap_err();
+        assert!(err.contains("未启用"), "{err}");
+    }
+
+    /// B6：与 run_command 相同的硬性安全校验（危险命令被拦）
+    #[test]
+    fn test_host_exec_uses_security_checks() {
+        let err = exec_command(&cfg(true, 5), "rm -rf /").unwrap_err();
+        assert!(err.contains("安全策略"), "{err}");
+        // 命令链里的危险子命令同样被拦（check_command_hard 会切分检查）
+        let err = exec_command(&cfg(true, 5), "echo a && rm -rf /").unwrap_err();
+        assert!(err.contains("安全策略"), "{err}");
+        // mkfs 也在危险模式里
+        let err = exec_command(&cfg(true, 5), "mkfs.ext4 /dev/sda1").unwrap_err();
+        assert!(err.contains("安全策略"), "{err}");
+    }
+
+    /// B6：exec_timeout_secs 真正生效（不再无限阻塞）
+    #[test]
+    fn test_host_exec_honors_timeout() {
+        #[cfg(target_os = "windows")]
+        let slow = "ping -n 5 127.0.0.1";
+        #[cfg(not(target_os = "windows"))]
+        let slow = "sleep 5";
+
+        let started = std::time::Instant::now();
+        let err = exec_command(&cfg(true, 1), slow).unwrap_err();
+        assert!(err.contains("命令执行超时"), "{err}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "超时应立即返回（实际 {:?}）",
+            started.elapsed()
+        );
+    }
+
+    /// B6：正常命令仍可用，返回 JSON
+    #[test]
+    fn test_host_exec_runs_allowed_command() {
+        #[cfg(target_os = "windows")]
+        let cmd = "echo hello";
+        #[cfg(not(target_os = "windows"))]
+        let cmd = "echo hello";
+        let out = exec_command(&cfg(true, 5), cmd).expect("应执行成功");
+        assert!(out.contains("hello"), "{out}");
+        assert!(out.contains("\"success\":true"), "{out}");
     }
 }

@@ -120,6 +120,8 @@ impl Scheduler {
                 );
             }
 
+            let shared_memory = self.shared.memory.clone();
+            let shared_skill_engine = self.shared.skill_engine.clone();
             let handle = tokio::spawn(async move {
                 // 等待到下一个整分钟，避免启动时立即触发
                 let now = chrono::Local::now();
@@ -152,8 +154,8 @@ impl Scheduler {
                         format!("scheduler_{name}"),
                         system_prompt.clone(),
                         dispatcher.clone(),
-                        None, // memory
-                        None, // skill_engine
+                        shared_memory.clone(),
+                        shared_skill_engine.clone(),
                         transport.clone(),
                         sink.clone(),
                         session_config.clone(),

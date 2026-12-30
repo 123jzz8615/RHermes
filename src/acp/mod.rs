@@ -69,6 +69,19 @@ struct AcpSession {
     mcp: SessionMcp,
 }
 
+/// 替换会话的「当前 prompt worker」句柄，替换前先 abort 旧句柄
+pub(crate) fn replace_worker(
+    slot: &Mutex<Option<tokio::task::AbortHandle>>,
+    new_handle: tokio::task::AbortHandle,
+) {
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(old) = guard.take() {
+        old.abort();
+    }
+    *guard = Some(new_handle);
+}
+
+
 /// 服务器共享上下文（引导阶段装配一次，各协议处理器共享）
 struct AppContext {
     /// 基础工具注册表（每会话按客户端能力重建代理注册表）
@@ -731,7 +744,9 @@ pub async fn run() -> Result<(), String> {
                         guard.handle_message(&text).await;
                     });
                     let abort = handle.abort_handle();
-                    *sess.worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(abort.clone());
+                    // 覆盖前先中止上一轮：否则第一轮的 JoinHandle 被 detach，
+                    // session/cancel 只能取消排队者，旧回合永远取消不掉。
+                    replace_worker(&sess.worker, abort.clone());
 
                     // 关键：回合等待必须移出 dispatch loop（cx.spawn）。
                     // dispatch loop 串行处理入站消息，若处理器内 await 整轮，
@@ -856,5 +871,33 @@ mod tests {
         let pending = tokio::spawn(async { std::future::pending::<()>().await });
         pending.abort();
         assert_eq!(TurnEnd::from_join(pending.await), TurnEnd::Aborted);
+    }
+}
+
+#[cfg(test)]
+mod s2_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// B4：覆盖 worker 句柄前会 abort 旧回合
+    #[tokio::test]
+    async fn test_replace_worker_aborts_previous_turn() {
+        let first = tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+        let second = tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+        let slot = Mutex::new(Some(first.abort_handle()));
+        replace_worker(&slot, second.abort_handle());
+
+        let joined = first.await;
+        assert!(
+            joined.is_err() && joined.unwrap_err().is_cancelled(),
+            "旧回合应被 abort（不再 detach）"
+        );
+        // 新句柄仍在槽里
+        assert!(slot.lock().unwrap().is_some());
+        second.abort();
     }
 }
