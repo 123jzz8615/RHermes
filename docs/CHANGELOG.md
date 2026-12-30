@@ -43,6 +43,17 @@
 - **已知限制**：docx 公式（OMML）暂不支持——docx-rs 0.4.20 无数学模型，为避免新增依赖，本次不实现。
 
 ### 修复
+- **审查 A · S2 十项（2026-12-30）**：
+  1. **Windows 孤儿管道树杀真的生效**：根已退出时 `taskkill /T` 是空操作；改为按 `ParentProcessId` 关系枚举后代（PowerShell 读进程表，Windows 不重置 PPID）逐个 `taskkill /F`。返回文案区分「已强制结束」与「未能结束残留进程」，不再谎报。测试用唯一命名的 `ping.exe` 探针 + `tasklist` 断言进程真的没了。
+  2. **内置快路径 `cat` 尊重 `cwd`**：相对路径以 `cwd` 参数为基准解析（仍走工作区/数据目录边界校验），与 shell 语义一致。
+  3. **常驻 shell sentinel 改整行匹配**：每会话随机 nonce（`__RHERMES_END_<hex>__`），整行匹配 `<nonce> <code>`（行首容忍 PROMPT 空格）；输出里出现旧字面量不再截断/串位，解析失败按会话损坏丢弃重建。
+  4. **常驻 shell stdin 隔离**：命令追加 `< nul`（Windows）/ `< /dev/null`（Unix）——`more`/`sort`/`git commit` 读 stdin 时立即 EOF，不再吞 sentinel 挂到超时（不加括号包命令，保住「会话内 `cd` 持续」语义）。
+  5. **Windows 中文输出**：一次性命令前缀 `chcp 65001>nul &`，常驻 shell 启动后先发一次 `chcp 65001`；非 UTF-8 字节用 `encoding_rs` 做 GBK 兜底解码（新增直接依赖，原本已在锁文件里）。
+  6. **`run_commands` 审批**：摘要逐条列出命令（共 N 条/第 i 条），不再只给 240 字符 JSON；`approval_key` 改为整批归一化命令（含 cwd）的哈希，「总是允许」不再放行后续任意批次；闸门激活时批内**每一条**都要过白名单才整批放行。
+  7. **`run_commands` 资源约束**：commands 硬上限 20 条；新增 `total_timeout`（默认 300s）总 deadline，到期未执行的条目补「未执行（批量总超时 Ns）」占位，结果不再静默丢失；单条结果压缩为「成功一行摘要 / 失败尾部 600 字符」，会话侧预算提到 12000 字符。
+  8. **`web_fetch` 响应体硬上限**：改用 `bytes_stream()` 流式累计，超过 5MB 立即中止（chunked/无 Content-Length 也受约束）。
+  9. **`walk_sections` 深度上限 256**：深层嵌套 HTML 不再递归爆栈（超限停止下钻）。
+  10. **备份副本纳入受保护名单**：`config.toml.bak` / `.env.bak` / `.bak.N` / 时间戳备份都按原件同样受保护，`type .env.bak` 读不出密钥。
 - **S1-1 `init --uninstall` 误删用户凭证/配置（2026-12-29）**：`.env` 不再整文件删除，改为**按行移除**「我方键」——只认 `config.toml` 里 `[providers.<name>]` 对应的 `<NAME>_API_KEY`（`Config::save_api_key` 只遍历 providers），不再用 `*_API_KEY` 后缀通配；用户自己的键（如未配 openai provider 时的 `OPENAI_API_KEY`、`GITHUB_TOKEN`）、注释与其它行原样保留。移除后若一个键都不剩才删文件。**所有删除/改写前一律先备份**（`config.toml` 删除前也备份），输出打印备份路径与「删了什么/留了什么」；dry-run 按新语义输出将删的键与备份目标。只有注释/空行的 `.env` 视为用户文件保留（顺手修 M-26）。
 - **S1-2 常驻 shell cwd 被忽略 / 跨会话串味（2026-12-29）**：`persistent_shell` 由进程级单例改为**按 key 分桶**（`HashMap<key, ShellSession>`），key = 会话身份（`SessionScope` 的 workspace + memory_scope）+ cwd：同 key 复用（会话内 `cd`/环境变量保留），cwd 或会话变化即新建 shell —— `cwd` 参数在第二次调用起仍然生效，不同会话的 `cd` 不再互相污染；超时/损坏只丢弃对应 key；会话数上限 8，超出淘汰空闲会话。新增 cwd 变更与会话隔离两项测试。
 - **TUI 评测 issue #2 / #3 / #4 修复（2026-12-29）**：

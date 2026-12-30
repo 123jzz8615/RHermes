@@ -1,11 +1,11 @@
 {
   "version": "0.8.7",
-  "generated": "2026-12-29",
+  "generated": "2026-12-30",
   "totals": {
     "files": 122,
-    "lines": 65566,
+    "lines": 66394,
     "pub_fns": 660,
-    "tests": 822,
+    "tests": 838,
     "traits": [
       "Approver",
       "Channel",
@@ -35,7 +35,7 @@
     },
     "agent": {
       "files": 10,
-      "lines": 10478,
+      "lines": 10480,
       "pub_fns": 117,
       "tests": 133,
       "traits": [
@@ -215,9 +215,9 @@
     },
     "tools": {
       "files": 34,
-      "lines": 16899,
+      "lines": 17725,
       "pub_fns": 107,
-      "tests": 213,
+      "tests": 229,
       "traits": [
         "Approver",
         "Tool",
@@ -435,7 +435,7 @@
       "tests": 22
     },
     "agent/session.rs": {
-      "lines": 2837,
+      "lines": 2839,
       "deps": [
         "agent",
         "api",
@@ -1383,7 +1383,7 @@
       "tests": 1
     },
     "tools/approval.rs": {
-      "lines": 576,
+      "lines": 675,
       "deps": [
         "api",
         "core"
@@ -1400,7 +1400,7 @@
       "pub_traits": [
         "Approver"
       ],
-      "tests": 11
+      "tests": 13
     },
     "tools/bcp_tools.rs": {
       "lines": 846,
@@ -1432,7 +1432,7 @@
       "tests": 0
     },
     "tools/builtin_tests.rs": {
-      "lines": 2305,
+      "lines": 2518,
       "deps": [
         "core",
         "tools"
@@ -1441,7 +1441,7 @@
       "pub_fns": 0,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 80
+      "tests": 87
     },
     "tools/delegate.rs": {
       "lines": 59,
@@ -1457,7 +1457,7 @@
       "tests": 0
     },
     "tools/dispatcher.rs": {
-      "lines": 938,
+      "lines": 963,
       "deps": [
         "core",
         "tools"
@@ -1471,7 +1471,7 @@
       "tests": 17
     },
     "tools/exec.rs": {
-      "lines": 750,
+      "lines": 1033,
       "deps": [
         "tools"
       ],
@@ -1483,7 +1483,7 @@
         "GetCurrentTime"
       ],
       "pub_traits": [],
-      "tests": 0
+      "tests": 3
     },
     "tools/fs.rs": {
       "lines": 737,
@@ -1657,7 +1657,7 @@
       "tests": 14
     },
     "tools/persistent_shell.rs": {
-      "lines": 243,
+      "lines": 323,
       "deps": [],
       "mods": [],
       "pub_fns": 4,
@@ -1666,7 +1666,7 @@
         "ShellFailure"
       ],
       "pub_traits": [],
-      "tests": 0
+      "tests": 1
     },
     "tools/registry.rs": {
       "lines": 490,
@@ -1804,13 +1804,13 @@
       "tests": 0
     },
     "tools/security.rs": {
-      "lines": 693,
+      "lines": 744,
       "deps": [],
       "mods": [],
       "pub_fns": 0,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 0
+      "tests": 1
     },
     "tools/skill_tools.rs": {
       "lines": 436,
@@ -1858,7 +1858,7 @@
       "tests": 3
     },
     "tools/web.rs": {
-      "lines": 569,
+      "lines": 614,
       "deps": [
         "tools"
       ],
@@ -1869,10 +1869,10 @@
         "WebFetch"
       ],
       "pub_traits": [],
-      "tests": 0
+      "tests": 1
     },
     "tools/web_digest.rs": {
-      "lines": 474,
+      "lines": 504,
       "deps": [],
       "mods": [],
       "pub_fns": 12,
@@ -1883,7 +1883,7 @@
         "PageCache"
       ],
       "pub_traits": [],
-      "tests": 5
+      "tests": 6
     },
     "tools/workspace.rs": {
       "lines": 195,

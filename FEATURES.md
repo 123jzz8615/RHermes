@@ -236,7 +236,7 @@
 | **AI 自装工具** | `home/bin` 统一目录；`run_command` 子进程 PATH 前缀；`agent.bootstrap_tools` 默认 **false**，在 `rhermes init` 向导里开启后才于启动时预装 `uv` / `node.exe` / `npm.cmd` / `npx.cmd`（失败留 24 小时冷却标记） | `src/core/path.rs` / `src/core/tool_bootstrap.rs` / `src/tools/builtin.rs` |
 | `get_current_time` | 获取当前时间（可指定时区） | `src/tools/builtin.rs` |
 | `web_search` | 搜索引擎搜索（多引擎：Bing/DuckDuckGo/SearXNG/Serper/百度） | `src/tools/builtin.rs` |
-| `web_fetch` | 获取网页并返回**结构化摘要**（标题 / 总字数 / H1–H3 大纲 / 开头正文，预算 3800 字符）；`section=<n>` 取某节全文；解析结果按 URL 缓存（TTL 1h / LRU 32）；代理失败回退直连一次；输出仍包 `<untrusted>` | `src/tools/web.rs` + `web_digest.rs` |
+| `web_fetch` | 流式读取（chunked/无 CL 也硬限 5MB）；获取网页并返回**结构化摘要**（标题 / 总字数 / H1–H3 大纲 / 开头正文，预算 3800 字符）；`section=<n>` 取某节全文；解析结果按 URL 缓存（TTL 1h / LRU 32）；代理失败回退直连一次；输出仍包 `<untrusted>` | `src/tools/web.rs` + `web_digest.rs` |
 | `delegate_task` | 子任务委托（调用子 Agent 系统） | `src/tools/builtin.rs` |
 | `run_skill` | 执行已注册的技能（inline/subagent 模式） | `src/tools/builtin.rs` |
 | `skill_list` | 列出所有可用技能（支持 tag 过滤） | `src/tools/builtin.rs` |
@@ -651,12 +651,12 @@ rhermes secret remove <NAME>    # 删除密钥
 | 维度 | 数量 |
 |------|------|
 | 顶层模块 | 14 个目录 + debug.rs / lib.rs / main.rs |
-| 代码规模 | 122 个 `.rs` / 65,566 行（2026-12-29，`wc -l` 口径，见 `docs/codegraph.md`） |
+| 代码规模 | 122 个 `.rs` / 66,394 行（2026-12-30，`wc -l` 口径，见 `docs/codegraph.md`） |
 | 内置工具 | 39 个（另 `run_plugin` 条件注册、`wasm_*`、`mcp__*` 动态） |
 | 搜索引擎 | 5 种（Bing/DuckDuckGo/SearXNG/Serper/百度） |
 | 通信通道 | 5 种（TUI/微信/企微/Telegram/QQ）；QQ 官方 Bot 支持群聊 + C2C + 被动回复；Web 通道已随 v0.8.2 删除 |
 | MCP 传输 | 3 种（stdio/SSE/Direct） |
-| 测试 | `cargo test` 实测 818 个通过（816 lib 单测 + 2 kb_e2e 集成），另 3 个 jev 集成测试默认 `#[ignore]` |
+| 测试 | `cargo test` 实测 834 个通过（832 lib 单测 + 2 kb_e2e 集成），另 3 个 jev 集成测试默认 `#[ignore]` |
 | 危险命令黑名单 | 75 条（48 危险模式 + 27 链式绕过） |
 | 学习模式 | 3 种（explore/scaffold/locked） |
 | 代理模式 | 3 种（all/off/auto） |
