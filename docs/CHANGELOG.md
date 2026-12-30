@@ -43,6 +43,16 @@
 - **已知限制**：docx 公式（OMML）暂不支持——docx-rs 0.4.20 无数学模型，为避免新增依赖，本次不实现。
 
 ### 修复
+- **补充复核批次（2026-12-30，9 条）**：
+  - **N1** 常驻 shell：命令自带 `<` 重定向时不再追加 `< nul` / `< /dev/null`，`sort < src.txt` / `python x.py < data.json` 不再空跑。
+  - **N2** 常驻 shell：命令含 `|` / `&` 链式结构时包一层再重定向（`( … ) < nul` / `{ …; } < /dev/null`），nul 只作用于外层，`sort & echo tail`、`sort | findstr` 不再吞 sentinel/挂到超时；单条命令仍直接追加（`cd` 持久语义不变，链式命令里的 `cd` 不保留已注明）。
+  - **S2-R1** 渠道 `/cancel`：整条消息等于 `/cancel` 时对当前 key 调 `LaneHub::cancel` 并回提示；去掉 `#[allow(dead_code)]`。
+  - **M-8** 取消改为可收尾路径：取消信号通过 `CancelToken`（`watch<bool>`）交给 runner，gateway 在 `turn.run()` 外层 `select!` 后**始终执行 `finish_turn`**（`RouterTurn::mark_cancelled` 记标记），不再 drop 整个回合。
+  - **M-7（新）** `QueueFull` 时通过通道回「排队已满，请稍后再发」，消息不再静默消失（新增 `notify_queue_full`）。
+  - **N3** 孤儿测试对含空格路径不再失效：`start /B` 无法可靠引用带空格路径，测试改为优先选无空格临时目录（找不到则跳过并说明），不再把带引号路径当窗口标题。
+  - **N4** 孤儿收尾在根进程已退出时**跳过** `taskkill /PID <旧 pid> /T /F`（避免 PID 回收后误杀无关进程树），只按 PPID 枚举后代。
+  - **L-6** 去掉 2 处非测试 `expect`（`lanes.rs` 的 `get().expect`、`wasm_host_functions.rs` 的 `status.expect`）。
+  - **L-7** POSIX `process_running` 改用 `ps -p <pid> -o pid=`，不再把 `kill -0` 的 EPERM 误判成「进程不存在」。
 - **审查 B · M 级 7 条（2026-12-30）**：
   - **M-1** architecture 工具表补 `run_commands`，系统行与 39 个内置工具对齐。
   - **M-2** README 工具分母 `12/37` → `12/39`（11 个常驻 + 命中分组；分母为 39 内置工具）。

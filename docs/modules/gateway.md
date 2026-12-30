@@ -50,7 +50,9 @@
 - 入站消息按 `channel:chat_id` 分车道：同 key 串行、异 key 并发（`src/gateway/lanes.rs`）。
 - 每条 lane 的队列**有界**（容量 32）；满了丢弃并 warn，避免无限堆积内存（此前是 unbounded）。
 - lane 空闲 10 分钟自动回收，下次来消息自动重建（单测覆盖串行/并发/回收/队列满/取消）。
-- 每 lane 提供 `LaneHub::cancel(key)`：打断当前回合 future，队列中的后续消息继续；尚未绑定 `/cancel` 命令，避免与 `/stop`（知识库学习退出）语义混淆。
+- **`/cancel`**：整条消息等于 `/cancel` 时只取消自己 key 的当前回合（与 `/stop` 的知识库语义无关），并回一条提示；队列中的后续消息继续处理。
+- 取消通过每 lane 的 `watch<bool>` 信号送达 runner；runner 在 `turn.run()` 外层 `select!`，**取消后仍会执行 `finish_turn`**（会话落库/折叠账本/签退不会被跳过）。
+- 队列满时通过对应通道回「排队已满，请稍后再发」，消息不再静默消失。
 
 ## 已知边界与缺陷
 

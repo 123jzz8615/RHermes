@@ -3,9 +3,9 @@
   "generated": "2026-12-30",
   "totals": {
     "files": 123,
-    "lines": 67988,
-    "pub_fns": 667,
-    "tests": 870,
+    "lines": 68260,
+    "pub_fns": 669,
+    "tests": 875,
     "traits": [
       "Approver",
       "Channel",
@@ -35,8 +35,8 @@
     },
     "agent": {
       "files": 10,
-      "lines": 10556,
-      "pub_fns": 117,
+      "lines": 10568,
+      "pub_fns": 118,
       "tests": 135,
       "traits": [
         "EventSink"
@@ -96,9 +96,9 @@
     },
     "gateway": {
       "files": 3,
-      "lines": 1355,
-      "pub_fns": 6,
-      "tests": 7,
+      "lines": 1460,
+      "pub_fns": 7,
+      "tests": 8,
       "traits": [],
       "deps": [
         "channel",
@@ -215,9 +215,9 @@
     },
     "tools": {
       "files": 34,
-      "lines": 18316,
+      "lines": 18471,
       "pub_fns": 108,
-      "tests": 242,
+      "tests": 246,
       "traits": [
         "Approver",
         "Tool",
@@ -417,7 +417,7 @@
       "tests": 20
     },
     "agent/router.rs": {
-      "lines": 2223,
+      "lines": 2235,
       "deps": [
         "agent",
         "channel",
@@ -426,7 +426,7 @@
         "tools"
       ],
       "mods": [],
-      "pub_fns": 11,
+      "pub_fns": 12,
       "pub_structs": [
         "RouterTurn",
         "SessionRouter"
@@ -909,19 +909,20 @@
       "tests": 6
     },
     "gateway/lanes.rs": {
-      "lines": 340,
+      "lines": 349,
       "deps": [],
       "mods": [],
-      "pub_fns": 4,
+      "pub_fns": 5,
       "pub_structs": [
         "DispatchOutcome",
+        "CancelToken",
         "LaneHub"
       ],
       "pub_traits": [],
       "tests": 5
     },
     "gateway/mod.rs": {
-      "lines": 739,
+      "lines": 835,
       "deps": [
         "channel",
         "core"
@@ -933,7 +934,7 @@
       "pub_fns": 1,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 2
+      "tests": 3
     },
     "gateway/setup.rs": {
       "lines": 276,
@@ -1445,7 +1446,7 @@
       "tests": 0
     },
     "tools/builtin_tests.rs": {
-      "lines": 2578,
+      "lines": 2668,
       "deps": [
         "core",
         "tools"
@@ -1454,7 +1455,7 @@
       "pub_fns": 0,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 89
+      "tests": 91
     },
     "tools/delegate.rs": {
       "lines": 59,
@@ -1484,7 +1485,7 @@
       "tests": 17
     },
     "tools/exec.rs": {
-      "lines": 1126,
+      "lines": 1129,
       "deps": [
         "tools"
       ],
@@ -1670,7 +1671,7 @@
       "tests": 14
     },
     "tools/persistent_shell.rs": {
-      "lines": 323,
+      "lines": 383,
       "deps": [],
       "mods": [],
       "pub_fns": 4,
@@ -1679,7 +1680,7 @@
         "ShellFailure"
       ],
       "pub_traits": [],
-      "tests": 1
+      "tests": 3
     },
     "tools/registry.rs": {
       "lines": 490,
@@ -1844,7 +1845,7 @@
       "tests": 0
     },
     "tools/wasm_host_functions.rs": {
-      "lines": 645,
+      "lines": 647,
       "deps": [
         "core"
       ],
