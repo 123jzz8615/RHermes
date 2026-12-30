@@ -24,6 +24,95 @@ use std::path::Path;
 
 use crate::core::{Config, McpServerConfig};
 
+/// 以「保留原文（含用户手写注释/顺序）」的方式编辑 config.toml
+///
+/// 用 `toml_edit` 做点式修改：只动 `mcp.enabled` / `mcp.servers.<name>`，
+/// 其余文本逐字保留（此前 `Config::save` 会整份重写、抹掉所有注释）。
+pub(crate) fn edit_config_preserving(
+    config_path: &Path,
+    edit: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<(), String>,
+) -> Result<(), String> {
+    let text = match std::fs::read_to_string(config_path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("读取配置失败: {e}")),
+    };
+    let mut doc: toml_edit::DocumentMut = if text.trim().is_empty() {
+        toml_edit::DocumentMut::new()
+    } else {
+        text.parse()
+            .map_err(|e| format!("解析 config.toml 失败（不覆盖原文件）: {e}"))?
+    };
+    edit(&mut doc)?;
+    std::fs::write(config_path, doc.to_string()).map_err(|e| format!("保存配置失败: {e}"))
+}
+
+/// McpServerConfig → toml_edit 值
+fn server_item(sc: &McpServerConfig) -> Result<toml_edit::Item, String> {
+    let text = toml::to_string(sc).map_err(|e| format!("序列化 MCP Server 失败: {e}"))?;
+    let doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e| format!("转换 MCP Server 为 TOML 失败: {e}"))?;
+    Ok(toml_edit::Item::Table(doc.as_table().clone()))
+}
+
+/// 确保 `mcp` / `mcp.servers` 表存在并返回 servers 表的可变引用
+fn mcp_servers_table<'a>(
+    doc: &'a mut toml_edit::DocumentMut,
+) -> Result<&'a mut toml_edit::Table, String> {
+    if !doc.contains_key("mcp") {
+        doc["mcp"] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    let mcp = doc["mcp"]
+        .as_table_mut()
+        .ok_or_else(|| "config.toml 的 [mcp] 不是表".to_string())?;
+    if !mcp.contains_key("servers") {
+        mcp["servers"] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    mcp["servers"]
+        .as_table_mut()
+        .ok_or_else(|| "config.toml 的 [mcp.servers] 不是表".to_string())
+}
+
+/// 全量替换 servers（setup 用：先清空再写入，保留其它配置与注释）
+pub(crate) fn replace_servers_preserving(
+    config_path: &Path,
+    servers: &[(String, McpServerConfig)],
+    enabled: bool,
+) -> Result<(), String> {
+    edit_config_preserving(config_path, |doc| {
+        if !doc.contains_key("mcp") {
+            doc["mcp"] = toml_edit::Item::Table(toml_edit::Table::new());
+        }
+        doc["mcp"]["enabled"] = toml_edit::value(enabled);
+        let table = mcp_servers_table(doc)?;
+        table.clear();
+        for (name, sc) in servers {
+            table[name.as_str()] = server_item(sc)?;
+        }
+        Ok(())
+    })
+}
+
+/// 写入一批 MCP Server（点式替换，保留其它文本）
+pub(crate) fn write_servers_preserving(
+    config_path: &Path,
+    servers: &[(String, McpServerConfig)],
+    enabled: bool,
+) -> Result<(), String> {
+    edit_config_preserving(config_path, |doc| {
+        if !doc.contains_key("mcp") {
+            doc["mcp"] = toml_edit::Item::Table(toml_edit::Table::new());
+        }
+        doc["mcp"]["enabled"] = toml_edit::value(enabled);
+        let table = mcp_servers_table(doc)?;
+        for (name, sc) in servers {
+            table[name.as_str()] = server_item(sc)?;
+        }
+        Ok(())
+    })
+}
+
 /// 导入标准 JSON 配置文件
 ///
 /// `dry_run = true`：只打印将要导入/覆盖的 Server 与备份目标，不落盘。
@@ -199,9 +288,14 @@ fn parse_and_import(content: &str, config_path: &Path, force: bool, dry_run: boo
     {
         println!("ℹ 已备份原配置 → {}", backup.display());
     }
-    config
-        .save(config_path)
-        .map_err(|e| format!("保存配置失败: {e}"))?;
+    // 只改 [mcp] 相关键，保留用户手写注释与其它配置（toml_edit 点式编辑）
+    let mut to_write: Vec<(String, McpServerConfig)> = Vec::new();
+    for name in imported.iter().chain(overwritten.iter()) {
+        if let Some(sc) = config.mcp.servers.get(name) {
+            to_write.push((name.clone(), sc.clone()));
+        }
+    }
+    write_servers_preserving(config_path, &to_write, config.mcp.enabled)?;
 
     // 打印结果
     println!();
@@ -467,8 +561,7 @@ model = \"mine\"
 /// - `dry_run = true`：只打印将删除的条目与备份目标，不落盘
 /// - 写入前备份 config.toml
 pub fn remove_mcp_server(config_path: &Path, name: &str, dry_run: bool) -> Result<(), String> {
-    let mut config = Config::load(config_path)
-        .map_err(|e| format!("配置加载失败: {e}"))?;
+    let config = Config::load(config_path).map_err(|e| format!("配置加载失败: {e}"))?;
     if !config.mcp.servers.contains_key(name) {
         println!("⚠ 未找到 MCP Server「{name}」");
         return Ok(());
@@ -486,15 +579,21 @@ pub fn remove_mcp_server(config_path: &Path, name: &str, dry_run: bool) -> Resul
         println!("  （dry-run：未做任何修改）");
         return Ok(());
     }
-    config.mcp.servers.remove(name);
     if let Some(backup) = crate::install_ops::backup_before_write(config_path)
         .map_err(|e| format!("备份配置失败: {e}"))?
     {
         println!("ℹ 已备份原配置 → {}", backup.display());
     }
-    config
-        .save(config_path)
-        .map_err(|e| format!("保存配置失败: {e}"))?;
+    edit_config_preserving(config_path, |doc| {
+        let Some(mcp) = doc.get_mut("mcp").and_then(|m| m.as_table_mut()) else {
+            return Ok(());
+        };
+        let Some(servers) = mcp.get_mut("servers").and_then(|s| s.as_table_mut()) else {
+            return Ok(());
+        };
+        servers.remove(name);
+        Ok(())
+    })?;
     println!("✅ 已删除 MCP Server「{name}」");
     Ok(())
 }

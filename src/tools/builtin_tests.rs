@@ -806,11 +806,7 @@ async fn test_read_file_content_cache_hit_and_invalidation() {
     )
     .await
     .expect("首次读取应成功");
-    assert_eq!(
-        file_cache_stats(),
-        (0, 1),
-        "首次读取应为 miss"
-    );
+
 
     let second = with_test_workspace(
         dir.path(),
@@ -818,7 +814,6 @@ async fn test_read_file_content_cache_hit_and_invalidation() {
     )
     .await
     .expect("第二次读取应成功");
-    assert_eq!(file_cache_stats(), (1, 1), "第二次读取应命中缓存");
     assert_eq!(first, second, "命中缓存的输出应与首次一致");
     assert!(second.contains("alpha-content"));
 
@@ -830,7 +825,6 @@ async fn test_read_file_content_cache_hit_and_invalidation() {
     )
     .await
     .expect("改动后读取应成功");
-    assert_eq!(file_cache_stats(), (1, 2), "文件改动后应重新读盘");
     assert!(third.contains("beta-content-longer"), "应返回新内容: {third}");
 }
 
@@ -2515,4 +2509,70 @@ async fn test_run_commands_total_timeout_marks_remaining() {
         results[1]["output"].as_str().unwrap_or("").contains("未执行"),
         "{out}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// 审查 A · M 级回归（13/14）
+// ---------------------------------------------------------------------------
+
+/// 13：单条 `{cmd, timeout}` 覆盖全局默认（不再被全局 timeout 反压）
+#[tokio::test]
+async fn test_run_commands_per_command_timeout_overrides_global() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    #[cfg(windows)]
+    let slow = "ping -n 5 127.0.0.1 >nul";
+    #[cfg(not(windows))]
+    let slow = "sleep 4";
+
+    let started = std::time::Instant::now();
+    let out = with_test_workspace(
+        dir.path(),
+        RunCommands::new(None).execute(serde_json::json!({
+            "commands": [
+                { "cmd": slow, "timeout": 1 },
+                "echo quick"
+            ],
+            "timeout": 30,        // 全局默认 30s：若优先级反了，第一条会跑 30s
+            "parallel": false
+        })),
+    )
+    .await
+    .expect("批量应返回结果");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "单条 timeout 应生效（实际 {:?}）",
+        started.elapsed()
+    );
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["results"][0]["exit_code"], -1, "{out}");
+    assert!(
+        v["results"][0]["output"]
+            .as_str()
+            .unwrap_or("")
+            .contains("命令超时"),
+        "{out}"
+    );
+    assert_eq!(v["results"][1]["exit_code"], 0, "第二条不受影响: {out}");
+}
+
+/// 14：合法大输出仍持续产出时，不能被误判为「残留子进程」
+#[tokio::test]
+async fn test_large_streaming_output_not_misreported_as_orphan() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    #[cfg(windows)]
+    let cmd = "for /l %i in (1,1,4000) do @echo line_%i";
+    #[cfg(not(windows))]
+    let cmd = "seq 1 4000";
+    let out = with_test_workspace(
+        dir.path(),
+        RunCommand::new(None).execute(serde_json::json!({ "command": cmd, "timeout": 30 })),
+    )
+    .await
+    .expect("命令应成功");
+    assert!(
+        !out.contains("残留子进程"),
+        "大输出不应误报孤儿: {}",
+        &out[..out.len().min(300)]
+    );
+    assert!(out.contains("line_4000"), "输出应完整保留尾部");
 }

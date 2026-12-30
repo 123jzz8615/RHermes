@@ -67,14 +67,52 @@ pub fn next_backup_path(path: &Path) -> PathBuf {
 }
 
 /// 覆盖/删除前备份：目标存在才备份；返回备份路径（不存在返回 `None`）
+///
+/// 用 `create_new(true)` **抢占式**创建备份文件：即使两个进程同时备份同一路径，
+/// 也不会互相覆盖（失败方自动尝试 `.bak.1`、`.bak.2` …），不再「先检查再创建」。
 pub fn backup_before_write(path: &Path) -> Result<Option<PathBuf>, String> {
+    use std::io::Write;
+
     if !path.exists() {
         return Ok(None);
     }
-    let backup = next_backup_path(path);
-    std::fs::copy(path, &backup)
-        .map_err(|e| format!("备份 {} → {} 失败: {e}", path.display(), backup.display()))?;
-    Ok(Some(backup))
+    let content = std::fs::read(path).map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
+
+    for i in 0..=100 {
+        let candidate = if i == 0 {
+            format!("{}.bak", path.display())
+        } else {
+            format!("{}.bak.{i}", path.display())
+        };
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                file.write_all(&content)
+                    .map_err(|e| format!("写入备份 {candidate} 失败: {e}"))?;
+                return Ok(Some(PathBuf::from(candidate)));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("创建备份 {candidate} 失败: {e}")),
+        }
+    }
+
+    // 极端情况：100 个候选都被占 → 用「秒级时间戳 + pid」兜底（仍 create_new）
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let candidate = format!("{}.bak.{stamp}-{}", path.display(), std::process::id());
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&candidate)
+        .map_err(|e| format!("创建备份 {candidate} 失败: {e}"))?;
+    file.write_all(&content)
+        .map_err(|e| format!("写入备份 {candidate} 失败: {e}"))?;
+    Ok(Some(PathBuf::from(candidate)))
 }
 
 /// 覆盖前备份并打印提示（供各写入入口共用）
@@ -501,6 +539,24 @@ api_key = \"sk-x\"
         assert_eq!(std::fs::read_to_string(&env).unwrap(), before_env);
         assert!(!dir.path().join("config.toml.bak").exists());
         assert!(!dir.path().join(".env.bak").exists());
+    }
+
+    /// 25：备份抢占式创建 —— 已存在的 .bak 不会被覆盖
+    #[test]
+    fn test_backup_is_atomic_and_never_clobbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("config.toml");
+        std::fs::write(&target, "new-content").unwrap();
+        std::fs::write(dir.path().join("config.toml.bak"), "existing-backup").unwrap();
+
+        let backup = backup_before_write(&target).unwrap().expect("应生成备份");
+        assert!(backup.to_string_lossy().ends_with(".bak.1"), "{backup:?}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml.bak")).unwrap(),
+            "existing-backup",
+            "已有 .bak 不得被覆盖"
+        );
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "new-content");
     }
 
     #[test]

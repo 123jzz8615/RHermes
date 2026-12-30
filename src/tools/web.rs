@@ -405,14 +405,30 @@ pub(crate) fn wrap_untrusted(body: &str) -> String {
 }
 
 /// 按 section 参数渲染：有 section → 该节全文；无 → 结构摘要（预算内）
+/// 摘要硬上限（与工具输出分级 8000 一致；3800 只是默认预算，不是上限）
+const DIGEST_HARD_CAP: usize = 8000;
+
 fn render_doc_body(
     doc: &ParsedDoc,
     section: Option<usize>,
-    max_chars: usize,
+    max_chars_arg: Option<usize>,
 ) -> Result<String, ToolError> {
     match section {
-        Some(n) => render_section(doc, n, max_chars).map_err(ToolError::ExecutionFailed),
-        None => Ok(render_digest(doc, max_chars.min(DIGEST_BUDGET))),
+        // 取整节：显式 max_chars 优先，默认 5000
+        Some(n) => render_section(doc, n, max_chars_arg.unwrap_or(5000))
+            .map_err(ToolError::ExecutionFailed),
+        None => {
+            let requested = max_chars_arg.unwrap_or(DIGEST_BUDGET);
+            let budget = requested.min(DIGEST_HARD_CAP);
+            let mut digest = render_digest(doc, budget);
+            if requested > DIGEST_HARD_CAP {
+                digest.push_str(&format!(
+                    "
+（max_chars={requested} 超过摘要硬上限 {DIGEST_HARD_CAP}，已按上限截断）"
+                ));
+            }
+            Ok(digest)
+        }
     }
 }
 
@@ -456,10 +472,10 @@ impl Tool for WebFetch {
             .await
             .map_err(ToolError::ExecutionFailed)?;
 
-        let max_chars = args
-            .get("max_chars")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(5000) as usize;
+        // 摘要预算：显式 max_chars 优先；未传时用 DIGEST_BUDGET（3800）作为默认。
+        // 硬上限 8000（与工具输出分级一致），超过时在摘要末尾注明。
+        let max_chars_arg = args.get("max_chars").and_then(|v| v.as_u64()).map(|n| n as usize);
+        let max_chars = max_chars_arg.unwrap_or(5000);
         let section_req = args
             .get("section")
             .and_then(|v| v.as_u64())
@@ -468,7 +484,7 @@ impl Tool for WebFetch {
         // 5a：命中文档缓存（TTL 1h / LRU 32）→ 直接用解析结果，不再下载。
         // 二次 `section=<n>` 取整节、或重复抓同一页都走这里。
         if let Some(page) = crate::tools::web_digest::cached_document(&url) {
-            let body = render_doc_body(&page.doc, section_req, max_chars)?;
+            let body = render_doc_body(&page.doc, section_req, max_chars_arg)?;
             let result = format!(
                 "[{}] HTTP {} · {}
 {}",
@@ -568,7 +584,7 @@ impl Tool for WebFetch {
                 &content_type,
                 std::sync::Arc::clone(&doc),
             );
-            let rendered = render_doc_body(&doc, section_req, max_chars)?;
+            let rendered = render_doc_body(&doc, section_req, max_chars_arg)?;
             let result = format!("[{url}] HTTP {status} · {content_type}
 {rendered}");
             return Ok(wrap_untrusted(&result));
@@ -610,5 +626,38 @@ mod s2_tests {
         let err = push_limited(&mut small, &vec![b'x'; 2048], 1024).unwrap_err();
         assert!(err.to_string().contains("目标文件过大"), "{err}");
         assert!(small.is_empty(), "超限块不应写入缓冲");
+    }
+}
+
+#[cfg(test)]
+mod m_tests {
+    use super::*;
+
+    fn sample_doc() -> ParsedDoc {
+        parse_document_structure(
+            "<html><head><title>T</title></head><body><h1>A</h1><p>one</p><h2>B</h2><p>two</p></body></html>",
+        )
+    }
+
+    /// 18：max_chars 是默认预算，不是 3800 硬上限；超过 8000 时明说
+    #[test]
+    fn test_digest_budget_is_default_not_hard_cap() {
+        let doc = sample_doc();
+        // 默认（不传 max_chars）→ 3800 预算级别
+        let default_digest = render_doc_body(&doc, None, None).unwrap();
+        assert!(default_digest.chars().count() <= DIGEST_BUDGET + 50);
+
+        // 小预算可控
+        // 极小预算：大纲/提示等固定开销无法再压，但正文部分会被压到极小
+        let tiny = render_doc_body(&doc, None, Some(80)).unwrap();
+        assert!(tiny.chars().count() < 300, "{}", tiny.chars().count());
+
+        // 超过 8000 → 按上限截断并注明
+        let big = render_doc_body(&doc, None, Some(20_000)).unwrap();
+        assert!(
+            big.contains("超过摘要硬上限 8000"),
+            "应明说被硬上限截断: {big}"
+        );
+        assert!(big.chars().count() <= DIGEST_HARD_CAP + 100);
     }
 }

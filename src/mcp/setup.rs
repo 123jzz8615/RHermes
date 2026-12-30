@@ -68,9 +68,8 @@ pub fn run_mcp_setup(config_path: &Path) -> Result<(), String> {
         config.mcp.enabled = false;
         config.mcp.servers.clear();
         crate::install_ops::backup_and_report(config_path).map_err(|e| format!("备份配置失败: {e}"))?;
-        config
-            .save(config_path)
-            .map_err(|e| format!("保存配置失败: {e}"))?;
+        // 点式编辑：保留用户手写注释与其它配置
+        crate::mcp::import::replace_servers_preserving(config_path, &[], false)?;
         println!("✅ MCP 已禁用");
         return Ok(());
     }
@@ -207,12 +206,12 @@ pub fn run_mcp_setup(config_path: &Path) -> Result<(), String> {
 
     // ── 保存配置 ──
     config.mcp.enabled = enabled;
-    config.mcp.servers = servers;
 
     crate::install_ops::backup_and_report(config_path).map_err(|e| format!("备份配置失败: {e}"))?;
-    config
-        .save(config_path)
-        .map_err(|e| format!("保存配置失败: {e}"))?;
+    let mut list: Vec<(String, crate::core::McpServerConfig)> = servers.into_iter().collect();
+    list.sort_by(|a, b| a.0.cmp(&b.0));
+    // 点式编辑：保留用户手写注释与其它配置
+    crate::mcp::import::replace_servers_preserving(config_path, &list, enabled)?;
 
     println!();
     println!("┌────────────────────────────────────────────┐");

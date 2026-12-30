@@ -311,21 +311,47 @@ fn page_cache() -> &'static Mutex<PageCache> {
     &PAGE_CACHE
 }
 
+/// 规范化 URL 作为缓存 key（避免同一页面因大小写/尾斜杠重复缓存）
+///
+/// 只做安全的最小规范化：scheme/host 小写、去掉默认端口、路径去尾斜杠；
+/// query/fragment 原样保留（它们通常代表不同内容）。
+pub fn normalize_cache_key(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(mut u) => {
+            let _ = u.set_scheme(&u.scheme().to_ascii_lowercase());
+            let host = u.host_str().unwrap_or("").to_ascii_lowercase();
+            if !host.is_empty() {
+                let _ = u.set_host(Some(&host));
+            }
+            let path = u.path().trim_end_matches('/').to_string();
+            u.set_path(if path.is_empty() { "/" } else { &path });
+            u.to_string()
+        }
+        Err(_) => url.trim_end_matches('/').to_ascii_lowercase(),
+    }
+}
+
 /// 取缓存（进程级；二次取 section 不重新下载）
 pub fn cached_document(url: &str) -> Option<CachedPage> {
+    let key = normalize_cache_key(url);
     page_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(url, Instant::now())
+        .get(&key, Instant::now())
 }
 
 /// 写入缓存（仅缓存成功解析的 HTML 文档）
 pub fn store_document(url: &str, status: u16, content_type: &str, doc: Arc<ParsedDoc>) {
+    // 只缓存成功页：错误页（404/500/限流页）缓存 1h 会把临时故障放大成"长期错误"
+    if !(200..300).contains(&status) {
+        return;
+    }
+    let key = normalize_cache_key(url);
     page_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(
-            url,
+            &key,
             CachedPage {
                 status,
                 content_type: content_type.to_string(),
@@ -476,6 +502,46 @@ mod tests {
         assert!(wrapped.starts_with("<untrusted>\n"));
         assert!(wrapped.ends_with("\n</untrusted>"));
         assert!(wrapped.contains("payload"));
+    }
+}
+
+#[cfg(test)]
+mod m_tests {
+    use super::*;
+
+    /// 19：缓存 key 规范化（大小写/尾斜杠视为同一页）
+    #[test]
+    fn test_normalize_cache_key() {
+        assert_eq!(
+            normalize_cache_key("HTTPS://Example.COM/a/"),
+            "https://example.com/a"
+        );
+        assert_eq!(
+            normalize_cache_key("https://example.com/a"),
+            "https://example.com/a"
+        );
+        assert_ne!(
+            normalize_cache_key("https://example.com/a?x=1"),
+            normalize_cache_key("https://example.com/a")
+        );
+    }
+
+    /// 19：只缓存 2xx，错误页不进缓存
+    #[test]
+    fn test_cache_only_success_status() {
+        clear_page_cache();
+        let doc = Arc::new(parse_document_structure(
+            "<html><head><title>T</title></head><body><p>x</p></body></html>",
+        ));
+        store_document("https://err.example.com/", 404, "text/html", Arc::clone(&doc));
+        assert!(cached_document("https://err.example.com/").is_none(), "404 不应缓存");
+
+        store_document("https://ok.example.com/", 200, "text/html", doc);
+        assert!(
+            cached_document("https://OK.example.com").is_some(),
+            "200 应缓存，且 key 已规范化"
+        );
+        clear_page_cache();
     }
 }
 

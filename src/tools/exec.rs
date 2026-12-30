@@ -4,7 +4,7 @@
 //! - `run_commands`：批量执行（默认并行 4），输出逐条截断
 //! - 极简只读命令（pwd / echo / cat 单文件）走进程内快路径，语义与 shell 对齐
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -112,6 +112,12 @@ fn build_shell_command(
 /// （cmd.exe / sh）退出后管道仍不 EOF。旧实现用 `Command::output()` 会一直等，
 /// 把一次 run_command 拖到超时（几十秒）。这里只等这么短，到期就杀进程树。
 const ORPHAN_PIPE_GRACE: Duration = Duration::from_millis(250);
+
+/// stdout/stderr 各自的硬上限（10 MB）：`yes` 这类无限输出不能吃满内存
+const OUTPUT_CAP_BYTES: usize = 10 * 1024 * 1024;
+
+/// 孤儿判定轮询间隔
+const ORPHAN_POLL_STEP: Duration = Duration::from_millis(25);
 
 /// 杀掉整棵进程树（直接子进程 + 它留下的后台孙进程），返回是否有进程被成功结束
 ///
@@ -222,7 +228,18 @@ async fn windows_descendants(root: u32) -> Vec<u32> {
 }
 
 /// 后台把 pipe 读到共享缓冲：grace 到期时也能保留已经读到的输出
-fn spawn_pipe_reader<R>(mut reader: R, buf: Arc<Mutex<Vec<u8>>>) -> tokio::task::JoinHandle<()>
+/// 两个管道缓冲当前累计字节数（孤儿判定的"进展"指标）
+fn pipe_bytes(stdout: &Arc<Mutex<Vec<u8>>>, stderr: &Arc<Mutex<Vec<u8>>>) -> usize {
+    let a = stdout.lock().map(|g| g.len()).unwrap_or(0);
+    let b = stderr.lock().map(|g| g.len()).unwrap_or(0);
+    a + b
+}
+
+fn spawn_pipe_reader<R>(
+    mut reader: R,
+    buf: Arc<Mutex<Vec<u8>>>,
+    truncated: Arc<AtomicBool>,
+) -> tokio::task::JoinHandle<()>
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
@@ -233,8 +250,17 @@ where
             match reader.read(&mut chunk).await {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
+                    // 超过硬上限后继续读（排空管道，别让子进程阻塞）但不再累积
                     if let Ok(mut guard) = buf.lock() {
-                        guard.extend_from_slice(&chunk[..n]);
+                        if guard.len() >= OUTPUT_CAP_BYTES {
+                            truncated.store(true, Ordering::Relaxed);
+                        } else {
+                            let room = OUTPUT_CAP_BYTES - guard.len();
+                            if n > room {
+                                truncated.store(true, Ordering::Relaxed);
+                            }
+                            guard.extend_from_slice(&chunk[..n.min(room)]);
+                        }
                     }
                 }
             }
@@ -252,6 +278,8 @@ struct OneShotOutput {
     orphans_killed: bool,
     /// 树杀是否真的成功（false = 未能结束，文案如实说明）
     orphans_cleanup_ok: bool,
+    /// 输出是否因超过 10 MB 上限被截断
+    output_truncated: bool,
 }
 
 /// 一次性 spawn 执行命令（孤儿管道 + 进程树收尾）
@@ -280,14 +308,21 @@ async fn run_one_shot(
 
     let stdout_buf = Arc::new(Mutex::new(Vec::new()));
     let stderr_buf = Arc::new(Mutex::new(Vec::new()));
-    let mut out_reader = child
-        .stdout
-        .take()
-        .map(|s| spawn_pipe_reader(s, Arc::clone(&stdout_buf)));
-    let mut err_reader = child
-        .stderr
-        .take()
-        .map(|s| spawn_pipe_reader(s, Arc::clone(&stderr_buf)));
+    let output_truncated = Arc::new(AtomicBool::new(false));
+    let mut out_reader = child.stdout.take().map(|s| {
+        spawn_pipe_reader(
+            s,
+            Arc::clone(&stdout_buf),
+            Arc::clone(&output_truncated),
+        )
+    });
+    let mut err_reader = child.stderr.take().map(|s| {
+        spawn_pipe_reader(
+            s,
+            Arc::clone(&stderr_buf),
+            Arc::clone(&output_truncated),
+        )
+    });
 
     // 等直接子进程退出（总超时口径不变）
     let status = match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await {
@@ -306,29 +341,47 @@ async fn run_one_shot(
         }
     };
 
-    // 直接子进程已退出，但管道可能仍被后台孙进程持有（孤儿管道）：
-    // 只给 ORPHAN_PIPE_GRACE 让管道自然 EOF；到期就杀树并停止读。
+    // 直接子进程已退出，但管道可能仍被后台孙进程持有（孤儿管道）。
+    // 判据是**连续 ORPHAN_PIPE_GRACE 期间零字节进展**：大输出仍在流动时不误判，
+    // 只有完全静默才 kill 树并放弃读取。另设 30s 兜底，防止永远吐字节的进程卡住。
     let mut orphans_killed = false;
     let mut orphans_cleanup_ok = true;
     {
-        let joined = tokio::time::timeout(ORPHAN_PIPE_GRACE, async {
-            if let Some(handle) = out_reader.as_mut() {
-                let _ = handle.await;
+        let mut last_len = pipe_bytes(&stdout_buf, &stderr_buf);
+        let mut idle = Duration::ZERO;
+        let started = tokio::time::Instant::now();
+        loop {
+            let readers_done = out_reader
+                .as_ref()
+                .map(|h| h.is_finished())
+                .unwrap_or(true)
+                && err_reader
+                    .as_ref()
+                    .map(|h| h.is_finished())
+                    .unwrap_or(true);
+            if readers_done {
+                break;
             }
-            if let Some(handle) = err_reader.as_mut() {
-                let _ = handle.await;
+            tokio::time::sleep(ORPHAN_POLL_STEP).await;
+            let len = pipe_bytes(&stdout_buf, &stderr_buf);
+            if len > last_len {
+                last_len = len;
+                idle = Duration::ZERO;
+            } else {
+                idle += ORPHAN_POLL_STEP;
             }
-        })
-        .await;
-        if joined.is_err() {
-            if let Some(handle) = out_reader.take() {
-                handle.abort();
+            let drained_too_long = started.elapsed() > Duration::from_secs(30);
+            if idle >= ORPHAN_PIPE_GRACE || drained_too_long {
+                if let Some(handle) = out_reader.take() {
+                    handle.abort();
+                }
+                if let Some(handle) = err_reader.take() {
+                    handle.abort();
+                }
+                orphans_cleanup_ok = kill_process_tree(pid).await;
+                orphans_killed = true;
+                break;
             }
-            if let Some(handle) = err_reader.take() {
-                handle.abort();
-            }
-            orphans_cleanup_ok = kill_process_tree(pid).await;
-            orphans_killed = true;
         }
     }
 
@@ -348,6 +401,7 @@ async fn run_one_shot(
         stderr,
         orphans_killed,
         orphans_cleanup_ok,
+        output_truncated: output_truncated.load(Ordering::Relaxed),
     })
 }
 
@@ -380,6 +434,7 @@ fn render_output(
     ok: bool,
     orphans_killed: bool,
     orphans_cleanup_ok: bool,
+    output_truncated: bool,
 ) -> String {
     let mut result = String::new();
     let stdout = decode_output(stdout);
@@ -392,6 +447,10 @@ fn render_output(
     }
     if !ok {
         result.push_str(&format!("\n[退出码: {code}]"));
+    }
+    if output_truncated {
+        result.push_str("
+[输出超过 10 MB，已截断（仅保留前 10 MB）]");
     }
     if orphans_killed {
         if orphans_cleanup_ok {
@@ -627,6 +686,7 @@ impl Tool for RunCommand {
                         out.code == 0,
                         false,
                         true,
+                        false,
                     ));
                 }
                 Err(ShellFailure::Timeout) => {
@@ -649,6 +709,7 @@ impl Tool for RunCommand {
             out.ok,
             out.orphans_killed,
             out.orphans_cleanup_ok,
+            out.output_truncated,
         ))
     }
 }
@@ -768,10 +829,12 @@ impl Tool for RunCommands {
         }
 
         // 解析成 (命令, 超时)
-        let mut jobs: Vec<(String, u64)> = Vec::with_capacity(list.len());
+        // 单条 timeout 记为 Option：None = 未指定（继承全局/默认），
+        // Some(n) = 显式指定（覆盖全局默认，即使 n == 60）。
+        let mut jobs: Vec<(String, Option<u64>)> = Vec::with_capacity(list.len());
         for (i, item) in list.iter().enumerate() {
             let (command, timeout) = match item {
-                Value::String(s) => (s.clone(), 60),
+                Value::String(s) => (s.clone(), None),
                 Value::Object(obj) => {
                     let cmd = obj
                         .get("cmd")
@@ -782,7 +845,7 @@ impl Tool for RunCommands {
                                 "第 {i} 项缺少 cmd（或 command）字符串"
                             ))
                         })?;
-                    let t = obj.get("timeout").and_then(|v| v.as_u64()).unwrap_or(60);
+                    let t = obj.get("timeout").and_then(|v| v.as_u64());
                     (cmd.to_string(), t)
                 }
                 _ => {
@@ -835,6 +898,7 @@ impl Tool for RunCommands {
                         out.ok,
                         out.orphans_killed,
                         out.orphans_cleanup_ok,
+                        out.output_truncated,
                     );
                     let (compressed, truncated) = compress_batch_output(&text, out.ok);
                     (index, out.code as i64, duration_ms, compressed, truncated)
@@ -861,7 +925,8 @@ impl Tool for RunCommands {
             let semaphore = Arc::new(tokio::sync::Semaphore::new(BATCH_DEFAULT_CONCURRENCY));
             let mut join_set = tokio::task::JoinSet::new();
             for (index, (command, timeout_arg)) in jobs.into_iter().enumerate() {
-                let timeout = default_timeout.unwrap_or(timeout_arg);
+                // 优先单条 timeout，其次全局 timeout，最后 60s
+                let timeout = timeout_arg.unwrap_or_else(|| default_timeout.unwrap_or(60));
                 let proxy = self.proxy_url.clone();
                 let cwd = cwd.clone();
                 let sem = Arc::clone(&semaphore);
@@ -894,7 +959,7 @@ impl Tool for RunCommands {
                     timed_out = true;
                     break;
                 }
-                let timeout = default_timeout.unwrap_or(timeout_arg);
+                let timeout = timeout_arg.unwrap_or_else(|| default_timeout.unwrap_or(60));
                 results.push(
                     run_job(self.proxy_url.clone(), index, command, timeout, cwd.clone()).await,
                 );
@@ -1029,5 +1094,33 @@ mod s2_tests {
             let killed = kill_process_tree(child_pid).await;
             assert!(killed, "应能杀掉 helper 进程");
         });
+    }
+}
+
+#[cfg(test)]
+mod m_tests {
+    use super::*;
+
+    /// 15：管道读取有 10MB 硬上限（无限输出不撑爆内存）
+    #[tokio::test]
+    async fn test_pipe_reader_caps_output() {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let truncated = Arc::new(AtomicBool::new(false));
+        // 无限 'x' 流：读满上限后应停止累积并置 truncated
+        let reader = tokio::io::repeat(b'x');
+        let handle = spawn_pipe_reader(
+            reader,
+            Arc::clone(&buf),
+            Arc::clone(&truncated),
+        );
+        // 给 reader 一点时间跑
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        handle.abort();
+        assert!(truncated.load(Ordering::Relaxed), "超限应标记截断");
+        assert_eq!(
+            buf.lock().unwrap().len(),
+            OUTPUT_CAP_BYTES,
+            "缓冲应恰好停在 10MB 上限"
+        );
     }
 }

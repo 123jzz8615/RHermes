@@ -19,6 +19,8 @@ path = "src/main.rs"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 toml = "0.8"
+# mcp 配置点式编辑（保留用户手写注释）
+toml_edit = "0.22"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "local-time"] }
 tokio = { version = "1", features = ["full"] }

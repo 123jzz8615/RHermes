@@ -45,103 +45,183 @@ const FILE_CACHE_CAPACITY: usize = 64;
 /// 缓存内容总字节上限（8MB）
 const FILE_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct FileCacheKey {
+/// 缓存 key：路径 + 文件内容签名
+///
+/// mtime + size 是主判据；再补平台能拿到的更细签名，降低「同秒同大小改写」误命中：
+/// - Unix：ctime + inode（写入会更新 ctime，inode 区分替换/新建）；
+/// - Windows：creation time（NTFS 上 mtime 本身是 100ns 精度，通常已足够；
+///   `created` 作为额外扰动，FAT 等粗粒度文件系统仍可能漏判——见文档限制）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FileCacheKey {
     path: String,
     mtime: std::time::SystemTime,
     size: u64,
+    #[cfg(unix)]
+    ctime: (i64, i64),
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(windows)]
+    created: Option<std::time::SystemTime>,
 }
 
-struct FileCacheState {
+/// 从 metadata 构造缓存 key（拿不到的细签名退回 None/0，不影响主判据）
+fn cache_key_for(path: &str, meta: &std::fs::Metadata) -> FileCacheKey {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        FileCacheKey {
+            path: path.to_string(),
+            mtime: meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+            size: meta.len(),
+            ctime: (meta.ctime(), meta.ctime_nsec()),
+            inode: meta.ino(),
+        }
+    }
+    #[cfg(windows)]
+    {
+        FileCacheKey {
+            path: path.to_string(),
+            mtime: meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+            size: meta.len(),
+            created: meta.created().ok(),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        FileCacheKey {
+            path: path.to_string(),
+            mtime: meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+            size: meta.len(),
+        }
+    }
+}
+
+/// 实例化缓存（容量/字节上限可配，便于测试互不影响）
+pub(crate) struct FileCache {
     map: lru::LruCache<FileCacheKey, Arc<String>>,
     bytes: usize,
     hits: u64,
     misses: u64,
+    max_bytes: usize,
 }
 
-static FILE_CACHE: LazyLock<Mutex<FileCacheState>> = LazyLock::new(|| {
-    Mutex::new(FileCacheState {
-        map: lru::LruCache::new(
-            std::num::NonZeroUsize::new(FILE_CACHE_CAPACITY).expect("容量常量非 0"),
-        ),
-        bytes: 0,
-        hits: 0,
-        misses: 0,
-    })
+impl FileCache {
+    pub(crate) fn new(capacity: usize, max_bytes: usize) -> Self {
+        Self {
+            map: lru::LruCache::new(
+                std::num::NonZeroUsize::new(capacity).expect("容量常量非 0"),
+            ),
+            bytes: 0,
+            hits: 0,
+            misses: 0,
+            max_bytes,
+        }
+    }
+
+    /// 缓存统计：`(hits, misses)`
+    pub(crate) fn stats(&self) -> (u64, u64) {
+        (self.hits, self.misses)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.map.clear();
+        self.bytes = 0;
+        self.hits = 0;
+        self.misses = 0;
+    }
+
+    /// 让某路径的所有缓存条目失效（write_file 写成功后调用）
+    pub(crate) fn invalidate(&mut self, path: &str) {
+        let stale: Vec<FileCacheKey> = self
+            .map
+            .iter()
+            .filter(|(k, _)| k.path == path)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in stale {
+            if let Some(old) = self.map.pop(&key) {
+                self.bytes = self.bytes.saturating_sub(old.len());
+            }
+        }
+    }
+
+    /// 查缓存（命中则记 hits，并刷新 LRU 顺序）
+    pub(crate) fn lookup(&mut self, key: &FileCacheKey) -> Option<Arc<String>> {
+        let hit = self.map.get(key).cloned();
+        if hit.is_some() {
+            self.hits += 1;
+        } else {
+            self.misses += 1;
+        }
+        hit
+    }
+
+    /// 入缓存（超过字节预算的文件不缓存；超条数/字节时按 LRU 淘汰）
+    pub(crate) fn store(&mut self, key: FileCacheKey, content: Arc<String>) {
+        let len = content.len();
+        if len > self.max_bytes {
+            return;
+        }
+        if let Some(old) = self.map.pop(&key) {
+            self.bytes = self.bytes.saturating_sub(old.len());
+        }
+        while self.bytes + len > self.max_bytes {
+            match self.map.pop_lru() {
+                Some((_, old)) => self.bytes = self.bytes.saturating_sub(old.len()),
+                None => break,
+            }
+        }
+        self.map.put(key, Arc::clone(&content));
+        self.bytes += len;
+    }
+}
+
+static FILE_CACHE: LazyLock<Mutex<FileCache>> = LazyLock::new(|| {
+    Mutex::new(FileCache::new(FILE_CACHE_CAPACITY, FILE_CACHE_MAX_BYTES))
 });
 
 /// 缓存统计：`(hits, misses)`（测试/诊断用；不改变 read_file 输出）
 pub fn file_cache_stats() -> (u64, u64) {
-    let guard = FILE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    (guard.hits, guard.misses)
+    FILE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .stats()
 }
 
 /// 清空缓存并归零统计（测试隔离用）
 pub fn clear_file_cache() {
-    let mut guard = FILE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    guard.map.clear();
-    guard.bytes = 0;
-    guard.hits = 0;
-    guard.misses = 0;
+    FILE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
 }
 
 /// 让某路径的所有缓存条目失效（write_file 写成功后调用）
 pub fn invalidate_file_cache(path: &str) {
-    let mut guard = FILE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let stale: Vec<FileCacheKey> = guard
-        .map
-        .iter()
-        .filter(|(k, _)| k.path == path)
-        .map(|(k, _)| k.clone())
-        .collect();
-    for key in stale {
-        if let Some(old) = guard.map.pop(&key) {
-            guard.bytes = guard.bytes.saturating_sub(old.len());
-        }
-    }
+    FILE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .invalidate(path);
 }
 
-/// 查缓存（命中则记 hits，并刷新 LRU 顺序）
 fn cache_lookup(key: &FileCacheKey) -> Option<Arc<String>> {
-    let mut guard = FILE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let hit = guard.map.get(key).cloned();
-    if hit.is_some() {
-        guard.hits += 1;
-    } else {
-        guard.misses += 1;
-    }
-    hit
+    FILE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .lookup(key)
 }
 
-/// 入缓存（超过字节预算的文件不缓存；超条数/字节时按 LRU 淘汰）
 fn cache_store(key: FileCacheKey, content: Arc<String>) {
-    let len = content.len();
-    if len > FILE_CACHE_MAX_BYTES {
-        return;
-    }
-    let mut guard = FILE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(old) = guard.map.pop(&key) {
-        guard.bytes = guard.bytes.saturating_sub(old.len());
-    }
-    // 淘汰到头（条数由 LruCache 保证，字节由这里保证）
-    while guard.bytes + len > FILE_CACHE_MAX_BYTES {
-        match guard.map.pop_lru() {
-            Some((_, old)) => guard.bytes = guard.bytes.saturating_sub(old.len()),
-            None => break,
-        }
-    }
-    guard.map.put(key, Arc::clone(&content));
-    guard.bytes += len;
+    FILE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .store(key, content);
 }
 
 /// 读文件内容：同 (路径, mtime, size) 命中缓存，否则读盘并入缓存
 async fn read_file_cached(path: &str) -> Result<Arc<String>, ToolError> {
     let key = match tokio::fs::metadata(path).await {
-        Ok(meta) if meta.is_file() => Some(FileCacheKey {
-            path: path.to_string(),
-            mtime: meta.modified().unwrap_or(std::time::UNIX_EPOCH),
-            size: meta.len(),
-        }),
+        Ok(meta) if meta.is_file() => Some(cache_key_for(path, &meta)),
         // 不存在 / 目录 / 元数据不可读：交给 read_to_string 保持原有错误语义
         _ => None,
     };
@@ -156,23 +236,10 @@ async fn read_file_cached(path: &str) -> Result<Arc<String>, ToolError> {
         .await
         .map_err(ToolError::Io)?;
     let arc = Arc::new(content);
-    // 读取后再取一次元数据：读到的是这份内容对应的 (mtime, size)
-    if let (Some(mut key), Ok(meta)) = (key, tokio::fs::metadata(path).await) {
+    // 读取后再取一次元数据：缓存的是这份内容对应的签名
+    if let Ok(meta) = tokio::fs::metadata(path).await {
         if meta.is_file() {
-            key.mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-            key.size = meta.len();
-            cache_store(key, Arc::clone(&arc));
-        }
-    } else if let Ok(meta) = tokio::fs::metadata(path).await {
-        if meta.is_file() {
-            cache_store(
-                FileCacheKey {
-                    path: path.to_string(),
-                    mtime: meta.modified().unwrap_or(std::time::UNIX_EPOCH),
-                    size: meta.len(),
-                },
-                Arc::clone(&arc),
-            );
+            cache_store(cache_key_for(path, &meta), Arc::clone(&arc));
         }
     }
     Ok(arc)
@@ -733,5 +800,97 @@ impl Tool for WriteFile {
         invalidate_file_cache(&path);
 
         Ok(format!("已写入 {} ({} 字节)", path, content.len()))
+    }
+}
+
+#[cfg(test)]
+mod s2_tests {
+    use super::*;
+
+    fn key(path: &str, mtime_secs: u64, size: u64) -> FileCacheKey {
+        #[cfg(unix)]
+        {
+            FileCacheKey {
+                path: path.to_string(),
+                mtime: std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime_secs),
+                size,
+                ctime: (mtime_secs as i64, 0),
+                inode: 1,
+            }
+        }
+        #[cfg(windows)]
+        {
+            FileCacheKey {
+                path: path.to_string(),
+                mtime: std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime_secs),
+                size,
+                created: None,
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            FileCacheKey {
+                path: path.to_string(),
+                mtime: std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime_secs),
+                size,
+            }
+        }
+    }
+
+    /// 16：实例化缓存可独立断言（不再依赖进程级全局计数）
+    #[test]
+    fn test_file_cache_instance_hit_miss_and_invalidate() {
+        let mut cache = FileCache::new(4, 1024);
+        let k = key("/a.txt", 100, 5);
+        assert!(cache.lookup(&k).is_none(), "首次 miss");
+        assert_eq!(cache.stats(), (0, 1));
+
+        cache.store(k.clone(), Arc::new("hello".to_string()));
+        assert_eq!(
+            cache.lookup(&k).map(|s| s.to_string()),
+            Some("hello".to_string())
+        );
+        assert_eq!(cache.stats(), (1, 1));
+
+        // 不同 mtime → 另一个 key（同秒同大小改写的风险由更细签名兜底）
+        let changed = key("/a.txt", 101, 5);
+        assert!(cache.lookup(&changed).is_none(), "签名变化应 miss");
+
+        // invalidate 只清该路径
+        cache.store(key("/b.txt", 1, 1), Arc::new("b".into()));
+        cache.invalidate("/a.txt");
+        assert!(cache.lookup(&k).is_none(), "失效后应 miss");
+        assert!(cache.lookup(&key("/b.txt", 1, 1)).is_some(), "其它路径保留");
+    }
+
+    /// 16：字节上限与单文件超预算不缓存
+    #[test]
+    fn test_file_cache_byte_budget() {
+        let mut cache = FileCache::new(8, 10);
+        // 单文件超过 max_bytes → 直接不缓存
+        cache.store(key("/big", 1, 100), Arc::new("x".repeat(11)));
+        assert!(cache.lookup(&key("/big", 1, 100)).is_none());
+
+        cache.store(key("/a", 1, 4), Arc::new("aaaa".into()));
+        cache.store(key("/b", 1, 4), Arc::new("bbbb".into()));
+        // 再加一个会触发按字节淘汰最旧
+        cache.store(key("/c", 1, 4), Arc::new("cccc".into()));
+        assert!(cache.lookup(&key("/a", 1, 4)).is_none(), "最旧应被淘汰");
+        assert!(cache.lookup(&key("/c", 1, 4)).is_some());
+    }
+
+    /// 17：真实 metadata 构造的 key 能区分内容变化（写入后 ctime/mtime/size 变）
+    #[test]
+    fn test_cache_key_changes_after_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("k.txt");
+        std::fs::write(&file, "one").unwrap();
+        let m1 = std::fs::metadata(&file).unwrap();
+        let k1 = cache_key_for(file.to_str().unwrap(), &m1);
+
+        std::fs::write(&file, "two-two").unwrap();
+        let m2 = std::fs::metadata(&file).unwrap();
+        let k2 = cache_key_for(file.to_str().unwrap(), &m2);
+        assert_ne!(k1, k2, "改写后签名必须变化");
     }
 }

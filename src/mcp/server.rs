@@ -10,6 +10,8 @@
 //! （如 read_file 的工作区边界与受保护文件检查）。
 //!
 //! framing：一行一条 JSON-RPC 消息（JSON-RPC over stdio，无 Content-Length 头）。
+//! 协议层错误（未知方法 / 非法参数 / 非法请求）走 JSON-RPC error；只有工具
+//! **执行期**失败才用 `isError: true` 的 CallToolResult。
 
 use std::path::Path;
 
@@ -28,6 +30,12 @@ pub const EXPOSED_TOOLS: &[&str] = &[
     "skill_list",
     "kb_list",
 ];
+
+/// 服务端声明支持的 MCP 协议版本（按新→旧排列；不在列表里就回最新一个）
+pub const SUPPORTED_PROTOCOLS: &[&str] = &["2024-11-05"];
+
+/// 单条 tool 结果文本上限（防止一个大文件/网页把 stdio 冲爆）
+pub const MAX_TOOL_TEXT_CHARS: usize = 20_000;
 
 /// MCP server 状态：一份按白名单裁剪的工具注册表
 pub struct McpServerState {
@@ -74,42 +82,77 @@ fn tools_list_result(state: &McpServerState) -> Value {
     json!({ "tools": tools })
 }
 
-/// tools/call：只允许白名单；参数原样交给工具 execute
-async fn tools_call_result(state: &McpServerState, params: &Value) -> Value {
-    let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-    if !EXPOSED_TOOLS.contains(&name) {
-        return json!({
-            "content": [{"type": "text", "text": format!(
-                "⛔ 工具 '{name}' 未通过 MCP server 暴露（仅只读工具可用）"
-            )}],
-            "isError": true,
-        });
+/// 校验 tools/call 参数（协议级）：返回 (tool, arguments) 或 Invalid params 说明
+fn validate_tools_call(params: &Value) -> Result<(String, Value), String> {
+    let name = params
+        .get("name")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "tools/call 缺少 name 字符串".to_string())?;
+    if name.is_empty() {
+        return Err("tools/call 的 name 不能为空".into());
     }
+    if !EXPOSED_TOOLS.contains(&name) {
+        return Err(format!(
+            "工具 '{name}' 未通过 MCP server 暴露（仅只读工具可用）"
+        ));
+    }
+    let arguments = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if !arguments.is_object() {
+        return Err("tools/call 的 arguments 必须是对象".into());
+    }
+    Ok((name.to_string(), arguments))
+}
+
+/// 工具结果文本截断到 [`MAX_TOOL_TEXT_CHARS`]（返回 (文本, 是否截断)）
+fn cap_tool_text(text: String) -> (String, bool) {
+    if text.chars().count() <= MAX_TOOL_TEXT_CHARS {
+        return (text, false);
+    }
+    let head: String = text.chars().take(MAX_TOOL_TEXT_CHARS).collect();
+    (
+        format!("{head}
+…[结果超过 {MAX_TOOL_TEXT_CHARS} 字符，已截断]"),
+        true,
+    )
+}
+
+/// 执行 train 工具（执行期错误 → isError: true）
+async fn tools_call_result(state: &McpServerState, name: &str, args: Value) -> Value {
     let Some(tool) = state.registry.get(name) else {
+        // 白名单里但注册表没有：按执行期错误处理（配置/依赖问题）
         return json!({
             "content": [{"type": "text", "text": format!("工具 '{name}' 不存在")}],
             "isError": true,
         });
     };
-    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-    match tool.execute(args).await {
-        Ok(text) => json!({
-            "content": [{"type": "text", "text": text}],
-            "isError": false,
-        }),
-        Err(e) => json!({
-            "content": [{"type": "text", "text": e.to_string()}],
-            "isError": true,
-        }),
-    }
+    let text = match tool.execute(args).await {
+        Ok(text) => text,
+        Err(e) => {
+            return json!({
+                "content": [{"type": "text", "text": e.to_string()}],
+                "isError": true,
+            })
+        }
+    };
+    let (text, truncated) = cap_tool_text(text);
+    json!({
+        "content": [{"type": "text", "text": text}],
+        "isError": false,
+        "truncated": truncated,
+    })
 }
 
-/// 处理一条 JSON-RPC 消息；返回要写回的响应（通知类返回 None）
-pub async fn handle_message(state: &McpServerState, raw: &str) -> Option<String> {
-    let msg: Value = match serde_json::from_str(raw) {
-        Ok(v) => v,
-        Err(e) => return Some(err_response(&Value::Null, -32700, &format!("Parse error: {e}"))),
-    };
+/// 处理单条（非批量）JSON-RPC 消息
+async fn handle_single(state: &McpServerState, msg: Value) -> Option<String> {
+    // B22：校验 "jsonrpc":"2.0"（缺省或错误版本按 Invalid Request 处理）
+    if msg.get("jsonrpc").and_then(|v| v.as_str()) != Some("2.0") {
+        let id = msg.get("id").cloned().unwrap_or(Value::Null);
+        return Some(err_response(&id, -32600, "Invalid Request: jsonrpc 必须为 \"2.0\""));
+    }
+
     let id = msg.get("id").cloned();
     let method = msg.get("method").and_then(|v| v.as_str());
     let Some(method) = method else {
@@ -129,14 +172,15 @@ pub async fn handle_message(state: &McpServerState, raw: &str) -> Option<String>
 
     match method {
         "initialize" => {
-            let protocol = params
-                .get("protocolVersion")
-                .and_then(|v| v.as_str())
-                .unwrap_or("2024-11-05");
+            // 服务端声明自己的支持列表：客户端版本受支持就沿用，否则回最新支持版本
+            let client_version = params.get("protocolVersion").and_then(|v| v.as_str());
+            let chosen = client_version
+                .filter(|v| SUPPORTED_PROTOCOLS.contains(v))
+                .unwrap_or(SUPPORTED_PROTOCOLS[0]);
             Some(ok_response(
                 &id,
                 json!({
-                    "protocolVersion": protocol,
+                    "protocolVersion": chosen,
                     "capabilities": { "tools": {} },
                     "serverInfo": {
                         "name": "rhermes",
@@ -147,13 +191,49 @@ pub async fn handle_message(state: &McpServerState, raw: &str) -> Option<String>
         }
         "ping" => Some(ok_response(&id, json!({}))),
         "tools/list" => Some(ok_response(&id, tools_list_result(state))),
-        "tools/call" => Some(ok_response(&id, tools_call_result(state, &params).await)),
+        "tools/call" => match validate_tools_call(&params) {
+            Ok((name, args)) => {
+                let result = tools_call_result(state, &name, args).await;
+                Some(ok_response(&id, result))
+            }
+            // 参数级错误：JSON-RPC Invalid params（不是 CallToolResult.isError）
+            Err(message) => Some(err_response(&id, -32602, &message)),
+        },
         other => Some(err_response(
             &id,
             -32601,
             &format!("Method not found: {other}"),
         )),
     }
+}
+
+/// 处理一条 JSON-RPC 消息（含批量数组）；通知返回 None
+pub async fn handle_message(state: &McpServerState, raw: &str) -> Option<String> {
+    let msg: Value = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(e) => return Some(err_response(&Value::Null, -32700, &format!("Parse error: {e}"))),
+    };
+    // B21：批量数组逐条处理（JSON-RPC 2.0 batch），不能静默不回
+    if let Value::Array(items) = msg {
+        if items.is_empty() {
+            return Some(err_response(&Value::Null, -32600, "Invalid Request: 空批量"));
+        }
+        let mut responses: Vec<Value> = Vec::new();
+        for item in items {
+            if let Some(resp) = handle_single(state, item).await {
+                match serde_json::from_str::<Value>(&resp) {
+                    Ok(v) => responses.push(v),
+                    Err(_) => responses.push(json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": {"code": -32603, "message": "内部错误：响应序列化失败"}
+                    })),
+                }
+            }
+        }
+        return Some(Value::Array(responses).to_string());
+    }
+    handle_single(state, msg).await
 }
 
 /// 处理多行输入（测试用）：逐行解析，按顺序收集响应
@@ -171,35 +251,47 @@ pub async fn handle_input(state: &McpServerState, input: &str) -> Vec<String> {
     out
 }
 
-/// stdio 主循环：一行一条 JSON-RPC，读一行写一行（立即 flush）
+/// stdio 主循环：一行一条 JSON-RPC；工具执行放独立 task，按完成顺序回写
 pub async fn serve(config_path: &Path) -> Result<(), String> {
+    use std::sync::Arc;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::sync::Mutex as AsyncMutex;
 
-    let config = crate::core::Config::load(config_path).unwrap_or_default();
+    // B24：配置错误不能静默用默认 workspace（那会把整棵树暴露出去）
+    let config = crate::core::Config::load(config_path).map_err(|e| {
+        let msg = format!("MCP server 启动失败：读取配置 {} 出错: {e}", config_path.display());
+        eprintln!("[RHermes] {msg}");
+        msg
+    })?;
     let _ = crate::tools::set_global_config(config.clone());
     crate::tools::set_workspace(config.agent.workspace.clone());
 
-    let state = McpServerState::from_config(&config);
+    let state = Arc::new(McpServerState::from_config(&config));
     tracing::info!(
         "[mcp-server] 已启动（stdio），暴露工具: {}",
         EXPOSED_TOOLS.join(", ")
     );
 
+    let stdout = Arc::new(AsyncMutex::new(tokio::io::stdout()));
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
-    let mut stdout = tokio::io::stdout();
     while let Some(line) = stdin.next_line().await.map_err(|e| e.to_string())? {
-        let line = line.trim();
+        let line = line.trim().to_string();
         if line.is_empty() {
             continue;
         }
-        if let Some(resp) = handle_message(&state, line).await {
-            stdout
-                .write_all(resp.as_bytes())
-                .await
-                .map_err(|e| e.to_string())?;
-            stdout.write_all(b"\n").await.map_err(|e| e.to_string())?;
-            stdout.flush().await.map_err(|e| e.to_string())?;
-        }
+        // 每条消息独立 task：慢工具（web_fetch 等）不阻塞后续请求
+        let state = Arc::clone(&state);
+        let stdout = Arc::clone(&stdout);
+        tokio::spawn(async move {
+            if let Some(resp) = handle_message(&state, &line).await {
+                let mut out = stdout.lock().await;
+                if out.write_all(resp.as_bytes()).await.is_ok()
+                    && out.write_all(b"\n").await.is_ok()
+                {
+                    let _ = out.flush().await;
+                }
+            }
+        });
     }
     Ok(())
 }
@@ -233,6 +325,19 @@ mod tests {
         let ping: Value = serde_json::from_str(&resp[1]).unwrap();
         assert_eq!(ping["id"], 2);
         assert!(ping["result"].is_object());
+    }
+
+    /// 20：客户端版本不在支持列表 → 回服务端最新支持版本，而不是原样回显
+    #[tokio::test]
+    async fn test_initialize_negotiates_protocol_version() {
+        let resp = handle_message(
+            &state(),
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#,
+        )
+        .await
+        .unwrap();
+        let v: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["result"]["protocolVersion"], SUPPORTED_PROTOCOLS[0]);
     }
 
     #[tokio::test]
@@ -287,7 +392,7 @@ mod tests {
         assert_eq!(v["result"]["isError"], false, "实际: {v}");
         assert!(v["result"]["content"][0]["text"].as_str().unwrap().contains("UTC"));
 
-        // 非白名单工具：拒绝且 isError=true
+        // 非白名单工具：协议级 Invalid params（-32602），不是 isError 结果
         let resp = handle_message(
             &state(),
             r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_command","arguments":{"command":"echo hi"}}}"#,
@@ -295,13 +400,69 @@ mod tests {
         .await
         .unwrap();
         let v: Value = serde_json::from_str(&resp).unwrap();
-        assert_eq!(v["result"]["isError"], true);
+        assert_eq!(v["error"]["code"], -32602, "实际: {v}");
         assert!(
-            v["result"]["content"][0]["text"]
+            v["error"]["message"]
                 .as_str()
                 .unwrap()
                 .contains("未通过 MCP server 暴露")
         );
+
+        // 缺 name / arguments 不是对象 → 同为 -32602
+        for bad in [
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read_file","arguments":[]}}"#,
+        ] {
+            let resp = handle_message(&state(), bad).await.unwrap();
+            let v: Value = serde_json::from_str(&resp).unwrap();
+            assert_eq!(v["error"]["code"], -32602, "实际: {v}");
+        }
+    }
+
+    /// 22：缺省/错误 jsonrpc 版本 → -32600
+    #[tokio::test]
+    async fn test_invalid_jsonrpc_version() {
+        let resp = handle_message(&state(), r#"{"id":1,"method":"ping"}"#)
+            .await
+            .unwrap();
+        let v: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["error"]["code"], -32600, "{v}");
+    }
+
+    /// 21：批量数组逐条处理，返回响应数组
+    #[tokio::test]
+    async fn test_batch_array_requests() {
+        let resp = handle_message(
+            &state(),
+            r#"[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":2,"method":"tools/list"}]"#,
+        )
+        .await
+        .expect("批量应有响应");
+        let v: Value = serde_json::from_str(&resp).unwrap();
+        let arr = v.as_array().expect("应返回数组");
+        assert_eq!(arr.len(), 2, "通知无响应: {v}");
+        assert_eq!(arr[0]["id"], 1);
+        assert_eq!(arr[1]["id"], 2);
+
+        // 空批量 → -32600
+        let resp = handle_message(&state(), "[]").await.unwrap();
+        let v: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["error"]["code"], -32600);
+    }
+
+    /// 23：工具结果文本有上限
+    #[test]
+    fn test_tool_text_is_capped() {
+        let short = "hello".to_string();
+        let (text, truncated) = cap_tool_text(short.clone());
+        assert_eq!(text, short);
+        assert!(!truncated);
+
+        let long = "x".repeat(MAX_TOOL_TEXT_CHARS + 100);
+        let (text, truncated) = cap_tool_text(long);
+        assert!(truncated);
+        assert!(text.chars().count() > MAX_TOOL_TEXT_CHARS);
+        assert!(text.ends_with("已截断]"), "{}", &text[text.len() - 30..]);
     }
 
     #[tokio::test]
