@@ -181,14 +181,45 @@ pub struct ApprovalRequest {
 /// 摘要最大字符数（弹窗内按显示宽度再截一次，这里保 240 让命令基本看得全）
 pub const SUMMARY_MAX_CHARS: usize = 240;
 
-/// 「始终允许」的按键：普通工具按工具名；run_command 按归一化命令文本
+/// 「始终允许」的按键：普通工具按工具名；run_command 按归一化命令文本；
+/// run_commands 按**整批命令（+ cwd）的哈希**——否则一次「总是允许」会放行
+/// 之后任意批次。
 pub fn approval_key(tool: &str, args: &Value) -> String {
     if tool == "run_command" {
         let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
         format!("run_command\u{1}{}", normalize_command(cmd))
+    } else if tool == "run_commands" {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        normalize_batch(args).hash(&mut hasher);
+        format!("run_commands\u{1}{:016x}", hasher.finish())
     } else {
         tool.to_string()
     }
+}
+
+/// 批量命令的归一化签名：每条形如 `cmd\u{2}timeout`，末尾附 cwd
+fn normalize_batch(args: &Value) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(list) = args.get("commands").and_then(|v| v.as_array()) {
+        for item in list {
+            match item {
+                Value::String(s) => parts.push(normalize_command(s)),
+                Value::Object(obj) => {
+                    let cmd = obj
+                        .get("cmd")
+                        .or_else(|| obj.get("command"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let t = obj.get("timeout").and_then(|v| v.as_u64()).unwrap_or(60);
+                    parts.push(format!("{}\u{2}{t}", normalize_command(cmd)));
+                }
+                _ => parts.push("<invalid>".into()),
+            }
+        }
+    }
+    let cwd = args.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+    format!("{}\u{3}{}", parts.join("\u{1}"), normalize_command(cwd))
 }
 
 /// 命令归一化：去首尾空白并折叠连续空白（同一命令不同排版视为同一条）
@@ -199,6 +230,41 @@ fn normalize_command(cmd: &str) -> String {
 /// 从工具参数里提取给用户看的摘要（截 [`SUMMARY_MAX_CHARS`] 字符）
 pub fn summarize_args(tool: &str, args: &Value) -> String {
     // run_command / write_file 等优先展示最能说明意图的字段
+    // 批量命令：逐条列出（弹窗里能看到每一条），并标注总数/被截条数
+    if tool == "run_commands"
+        && let Some(list) = args.get("commands").and_then(|v| v.as_array())
+    {
+        let total = list.len();
+        const BATCH_SUMMARY_MAX: usize = 900;
+        let mut lines: Vec<String> = Vec::new();
+        let mut used = 0usize;
+        let mut shown = 0usize;
+        for (i, item) in list.iter().enumerate() {
+            let cmd = match item {
+                Value::String(s) => s.clone(),
+                Value::Object(obj) => obj
+                    .get("cmd")
+                    .or_else(|| obj.get("command"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                _ => "<无效条目>".to_string(),
+            };
+            let line = format!("{}. {}", i + 1, truncate_chars(cmd.trim(), 160));
+            used += line.chars().count() + 1;
+            if used > BATCH_SUMMARY_MAX && i > 0 {
+                break;
+            }
+            lines.push(line);
+            shown += 1;
+        }
+        let mut out = format!("共 {total} 条命令:\n{}", lines.join("\n"));
+        if shown < total {
+            out.push_str(&format!("\n…(仅显示前 {shown} 条，共 {total} 条)"));
+        }
+        return truncate_chars(&out, BATCH_SUMMARY_MAX);
+    }
+
     let keys: &[&str] = if tool == "run_command" {
         &["command"]
     } else if tool.starts_with("write_") {
@@ -572,5 +638,38 @@ mod tests {
             })
             .await;
         assert_eq!(d, ApprovalDecision::Deny);
+    }
+}
+
+#[cfg(test)]
+mod s2_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 6：批量的审批摘要逐条列出命令，而不是一段 240 字符的 JSON
+    #[test]
+    fn test_summarize_run_commands_lists_each_command() {
+        let args = json!({
+            "commands": ["cargo build", "cargo test", "git status"]
+        });
+        let summary = summarize_args("run_commands", &args);
+        assert!(summary.contains("共 3 条命令"), "{summary}");
+        assert!(summary.contains("1. cargo build"), "{summary}");
+        assert!(summary.contains("2. cargo test"), "{summary}");
+        assert!(summary.contains("3. git status"), "{summary}");
+    }
+
+    /// 6：批次 key 用整批哈希 —— 不同批次不同 key，空白差异视为同一批
+    #[test]
+    fn test_run_commands_approval_key_is_batch_hash() {
+        let a = json!({"commands": ["ls", "pwd"]});
+        let b = json!({"commands": ["ls", "rm -rf /tmp/x"]});
+        let a_spaced = json!({"commands": ["ls  ", " pwd"]});
+        let ka = approval_key("run_commands", &a);
+        let kb = approval_key("run_commands", &b);
+        let ka2 = approval_key("run_commands", &a_spaced);
+        assert_ne!(ka, kb, "不同批次不应共用一个「总是允许」键");
+        assert_eq!(ka, ka2, "空白差异应视为同一批");
+        assert!(ka.starts_with("run_commands"), "{ka}");
     }
 }

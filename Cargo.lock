@@ -4799,6 +4799,7 @@ dependencies = [
  "crossterm",
  "dialoguer",
  "docx-rs",
+ "encoding_rs",
  "extism",
  "futures-util",
  "grep-regex",

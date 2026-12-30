@@ -1634,6 +1634,8 @@ fn select_tools_with(
 fn max_output_for_tool(name: &str, default_max: usize) -> usize {
     match name {
         "run_command" => 5000.min(default_max),
+        // 批量结果已按条压缩（成功一行/失败尾部），保留更大预算避免丢中间条目
+        "run_commands" => 12000,
         "web_search" => 4000.min(default_max),
         "web_fetch" => 8000.min(default_max),
         "read_file" | "read_pdf" => 10000.min(default_max),

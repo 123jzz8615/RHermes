@@ -52,7 +52,7 @@ pub fn parse_document_structure(html: &str) -> ParsedDoc {
     let mut current: usize = 0;
     let body_sel = scraper::Selector::parse("body").expect("静态选择器");
     if let Some(body) = document.select(&body_sel).next() {
-        walk_sections(&body, &mut sections, &mut current);
+        walk_sections(&body, &mut sections, &mut current, 0);
     }
 
     let title = title
@@ -77,8 +77,14 @@ fn walk_sections(
     node: &scraper::ElementRef<'_>,
     sections: &mut Vec<DocSection>,
     current: &mut usize,
+    depth: usize,
 ) {
     use scraper::ElementRef;
+    // 深度上限：防深层嵌套 HTML 递归爆栈（超过后停止下钻，已收集的保留）
+    const MAX_DEPTH: usize = 256;
+    if depth >= MAX_DEPTH {
+        return;
+    }
     for child in node.children() {
         if let Some(el) = ElementRef::wrap(child) {
             let tag = el.value().name();
@@ -101,7 +107,7 @@ fn walk_sections(
                     });
                     *current = sections.len() - 1;
                 }
-                _ => walk_sections(&el, sections, current),
+                _ => walk_sections(&el, sections, current, depth + 1),
             }
         } else if let Some(text) = child.value().as_text() {
             let text = text.trim();
@@ -470,5 +476,29 @@ mod tests {
         assert!(wrapped.starts_with("<untrusted>\n"));
         assert!(wrapped.ends_with("\n</untrusted>"));
         assert!(wrapped.contains("payload"));
+    }
+}
+
+#[cfg(test)]
+mod s2_tests {
+    use super::*;
+
+    /// 9：深层嵌套 HTML 不应爆栈（超过深度上限停止下钻）
+    #[test]
+    fn test_deep_nesting_does_not_overflow() {
+        let depth = 600;
+        let mut html = String::from("<html><body>");
+        for _ in 0..depth {
+            html.push_str("<div>");
+        }
+        html.push_str("<h1>深层标题</h1><p>深层正文</p>");
+        for _ in 0..depth {
+            html.push_str("</div>");
+        }
+        html.push_str("</body></html>");
+
+        // 能正常返回即说明没有栈溢出；深度 600 > 上限 256，深层内容会被截断但不 panic
+        let doc = parse_document_structure(&html);
+        assert!(doc.sections.len() <= 1, "深层超限不应切出多节: {}", doc.sections.len());
     }
 }

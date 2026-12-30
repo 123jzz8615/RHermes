@@ -361,6 +361,31 @@ async fn approval_gate(
         }
     }
 
+    // run_commands：只有**批内每一条**都命中白名单才放行；
+    // 任一条不在白名单 → 整批走审批（以前整批直接跳过白名单检查）
+    if call.name == "run_commands"
+        && !command_whitelist.is_empty()
+        && let Some(list) = call.arguments.get("commands").and_then(|v| v.as_array())
+        && !list.is_empty()
+    {
+        let all_allowed = list.iter().all(|item| {
+            let cmd = match item {
+                serde_json::Value::String(s) => Some(s.as_str()),
+                serde_json::Value::Object(obj) => obj
+                    .get("cmd")
+                    .or_else(|| obj.get("command"))
+                    .and_then(|v| v.as_str()),
+                _ => None,
+            };
+            cmd.is_some_and(|c| {
+                crate::tools::builtin::command_allowed_by_whitelist(c, command_whitelist)
+            })
+        });
+        if all_allowed {
+            return None;
+        }
+    }
+
     match decision {
         Decision::Allow => None,
         Decision::Deny => Some(format!(

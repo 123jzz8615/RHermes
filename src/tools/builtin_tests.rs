@@ -659,7 +659,7 @@ async fn test_run_commands_batch_results_and_truncation() {
     let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(parsed["results"][0]["exit_code"], 3, "退出码应透传: {out}");
 
-    // 输出截断（约 300 行 → 超 1800 字符，仅保留末尾）
+    // 结果压缩：成功条只保留一行摘要（不是整段 300 行输出）
     #[cfg(windows)]
     let long_cmd = "for /l %i in (1,1,300) do @echo line_%i";
     #[cfg(not(windows))]
@@ -672,10 +672,31 @@ async fn test_run_commands_batch_results_and_truncation() {
     .expect("批量执行应返回结果");
     let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
     let item = &parsed["results"][0];
-    assert_eq!(item["truncated"], true, "长输出应被截断: {out}");
     let text = item["output"].as_str().unwrap();
-    assert!(text.contains("已截断"), "应带截断标记");
-    assert!(text.contains("300"), "应保留末尾内容: {text}");
+    assert!(text.starts_with("[成功]"), "成功条应压缩成一行摘要: {text}");
+    assert!(text.len() < 600, "成功条不应带整段输出（{} 字符）: {text}", text.len());
+
+    // 失败条保留尾部错误（不丢关键信息）
+    #[cfg(windows)]
+    let fail_long = format!(
+        "{} & exit /b 2",
+        (1..=30)
+            .map(|i| format!("echo err_line_{i}"))
+            .collect::<Vec<_>>()
+            .join(" & ")
+    );
+    #[cfg(not(windows))]
+    let fail_long = "for i in $(seq 1 30); do echo err_line_$i; done; exit 2".to_string();
+    let out = with_test_workspace(
+        dir.path(),
+        tool.execute(serde_json::json!({ "commands": [fail_long] })),
+    )
+    .await
+    .expect("批量执行应返回结果");
+    let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let item = &parsed["results"][0];
+    let text = item["output"].as_str().unwrap();
+    assert!(text.contains("err_line_30"), "失败条应保留尾部输出: {text}");
 }
 
 /// 项 4：批量里任一危险命令 → 整批拒绝（不能绕过安全检查）
@@ -720,8 +741,10 @@ async fn test_run_command_orphan_pipe_returns_quickly() {
     .await
     .expect("命令本身应成功返回");
     let elapsed = start.elapsed();
+    // Windows 上孤儿收尾要枚举后代（PowerShell 约 0.3–1.5s，负载高时更久），
+    // 但仍必须远小于孙进程自身寿命（这里 ping 约 6s）。
     assert!(
-        elapsed < std::time::Duration::from_secs(3),
+        elapsed < std::time::Duration::from_secs(5),
         "孤儿管道不应拖到孙进程结束（实际 {elapsed:?}）"
     );
     assert!(
@@ -2302,4 +2325,194 @@ fn test_is_protected_path_or_stream() {
     for p in ["/ws/notes.txt", "/ws/notes.txt:v2", "C:"] {
         assert!(!is_protected_path_or_stream(p), "{p} 不应被误判为受保护");
     }
+}
+
+// ---------------------------------------------------------------------------
+// 审查 A · S2 集成回归
+// ---------------------------------------------------------------------------
+
+/// 2：内置快路径 `cat` 的相对路径以 `cwd` 参数为基准
+#[tokio::test]
+async fn test_fastpath_cat_respects_cwd_param() {
+    let base = tempfile::tempdir().expect("临时目录");
+    std::fs::create_dir_all(base.path().join("sub")).unwrap();
+    std::fs::write(base.path().join("data.txt"), "root-content").unwrap();
+    std::fs::write(base.path().join("sub/data.txt"), "sub-content").unwrap();
+    let tool = RunCommand::new(None);
+    let sub = base.path().join("sub").to_string_lossy().to_string();
+
+    let out = with_test_workspace(
+        base.path(),
+        tool.execute(serde_json::json!({ "command": "cat data.txt", "cwd": sub })),
+    )
+    .await
+    .expect("cat 应成功");
+    assert!(out.contains("sub-content"), "应读 cwd 下的文件: {out}");
+    assert!(!out.contains("root-content"), "不应读工作区根的文件: {out}");
+
+    // 无 cwd 时仍有旧语义（工作区根）
+    let out_root = with_test_workspace(
+        base.path(),
+        tool.execute(serde_json::json!({ "command": "cat data.txt" })),
+    )
+    .await
+    .expect("cat 应成功");
+    assert!(out_root.contains("root-content"), "{out_root}");
+}
+
+/// 3：命令输出里含旧 sentinel 字面量时，不再截断/串位
+#[tokio::test]
+async fn test_persistent_shell_marker_literal_does_not_break_stream() {
+    let _serial = PERSIST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::tools::persistent_shell::reset_persistent_shell().await;
+    let base = tempfile::tempdir().expect("临时目录");
+    let tool = RunCommand::new(None).with_persistent(true);
+
+    let first = with_test_workspace(
+        base.path(),
+        tool.execute(serde_json::json!({ "command": "echo __RHERMES_END__ 0" })),
+    )
+    .await
+    .expect("第一条命令应成功");
+    assert!(
+        first.contains("__RHERMES_END__ 0"),
+        "字面量应作为普通输出保留: {first}"
+    );
+
+    let second = with_test_workspace(
+        base.path(),
+        tool.execute(serde_json::json!({ "command": "echo after-marker" })),
+    )
+    .await
+    .expect("第二条命令应成功");
+    assert!(second.contains("after-marker"), "流不应串位: {second}");
+
+    crate::tools::persistent_shell::reset_persistent_shell().await;
+}
+
+/// 4：读 stdin 的命令（sort）不再吞 sentinel 挂到超时
+#[tokio::test]
+async fn test_persistent_shell_stdin_reading_command_does_not_hang() {
+    let _serial = PERSIST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::tools::persistent_shell::reset_persistent_shell().await;
+    let base = tempfile::tempdir().expect("临时目录");
+    let tool = RunCommand::new(None).with_persistent(true);
+    let started = std::time::Instant::now();
+
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        with_test_workspace(
+            base.path(),
+            tool.execute(serde_json::json!({ "command": "sort" })),
+        ),
+    )
+    .await
+    .expect("读 stdin 的命令不应挂住")
+    .expect("sort 应成功");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "应在 5s 内返回，实际 {:?}: {out}",
+        started.elapsed()
+    );
+
+    crate::tools::persistent_shell::reset_persistent_shell().await;
+}
+
+/// 1：孤儿管道场景下，残留的孙进程真的被杀掉（进程表检查，不只看耗时）
+///
+/// 用「复制成唯一名字的 ping.exe」当孙进程，避免与并行跑的其他孤儿测试混淆。
+#[cfg(target_os = "windows")]
+#[tokio::test]
+async fn test_orphan_grandchild_is_actually_killed() {
+    let base = tempfile::tempdir().expect("临时目录");
+    let unique_name = format!("rhermes_probe_{}.exe", std::process::id());
+    let probe = base.path().join(&unique_name);
+    std::fs::copy(r"C:\Windows\System32\PING.EXE", &probe).expect("复制 ping.exe 失败");
+
+    let tool = RunCommand::new(None);
+    // 根 cmd 立即退出；探针进程作为孙进程占着 stdout 约 5s
+    let command = format!("start /B {} -n 6 127.0.0.1", probe.display());
+    let out = with_test_workspace(
+        base.path(),
+        tool.execute(serde_json::json!({ "command": command, "timeout": 10 })),
+    )
+    .await
+    .expect("命令应成功返回");
+    assert!(
+        out.contains("残留子进程"),
+        "应检测到孤儿管道并收尾: {out}"
+    );
+
+    // 立即查进程表：若树杀是空操作，唯一命名的探针进程仍在
+    let list = std::process::Command::new("tasklist")
+        .args([
+            "/FI",
+            &format!("IMAGENAME eq {unique_name}"),
+            "/FO",
+            "CSV",
+            "/NH",
+        ])
+        .output()
+        .expect("tasklist 应可运行");
+    let text = String::from_utf8_lossy(&list.stdout).to_lowercase();
+    assert!(
+        !text.contains(&unique_name.to_lowercase()),
+        "孙进程未被真正杀掉，仍在运行: {text}"
+    );
+}
+
+/// 5：Windows 中文输出不乱码（chcp 65001 + UTF-8 字节）
+#[tokio::test]
+async fn test_chinese_output_is_not_garbled() {
+    let base = tempfile::tempdir().expect("临时目录");
+    let tool = RunCommand::new(None);
+    let out = with_test_workspace(
+        base.path(),
+        tool.execute(serde_json::json!({ "command": "echo 你好世界" })),
+    )
+    .await
+    .expect("echo 应成功");
+    assert!(out.contains("你好世界"), "中文输出被破坏: {out}");
+}
+
+/// 7：commands 条数硬上限
+#[tokio::test]
+async fn test_run_commands_rejects_more_than_limit() {
+    let tool = RunCommands::new(None);
+    let commands: Vec<String> = (0..21).map(|i| format!("echo {i}")).collect();
+    let err = tool
+        .execute(serde_json::json!({ "commands": commands }))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("最多 20 条"), "{err}");
+}
+
+/// 7：整批总超时 —— 到期未跑的条目标记为未执行，不静默丢弃
+#[tokio::test]
+async fn test_run_commands_total_timeout_marks_remaining() {
+    let base = tempfile::tempdir().expect("临时目录");
+    let tool = RunCommands::new(None);
+    #[cfg(target_os = "windows")]
+    let slow = "ping -n 5 127.0.0.1 >nul";
+    #[cfg(not(target_os = "windows"))]
+    let slow = "sleep 4";
+
+    let out = with_test_workspace(
+        base.path(),
+        tool.execute(serde_json::json!({
+            "commands": [slow, "echo shouldn't-run"],
+            "parallel": false,
+            "total_timeout": 1
+        })),
+    )
+    .await
+    .expect("批量应返回结果");
+    let v: serde_json::Value = serde_json::from_str(&out).expect("应是 JSON");
+    assert_eq!(v["timed_out"], true, "{out}");
+    let results = v["results"].as_array().expect("results");
+    assert_eq!(results.len(), 2, "未执行条目也要占位: {out}");
+    assert!(
+        results[1]["output"].as_str().unwrap_or("").contains("未执行"),
+        "{out}"
+    );
 }

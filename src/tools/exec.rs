@@ -16,7 +16,7 @@ use crate::tools::{ParamDef, ParamType, Tool, ToolError, get_optional_string, ge
 use super::persistent_shell::{ShellFailure, run_persistent};
 use super::registry_ext::GLOBAL_CONFIG;
 use super::security::{check_command_hard, check_command_security, is_protected_path};
-use super::workspace::{current_workspace, resolve_within_workspace};
+use super::workspace::{current_workspace, resolve_within_roots};
 
 // ---------------------------------------------------------------------------
 // 通用：安全检查 / shell 构造 / 一次性执行
@@ -52,6 +52,15 @@ fn build_shell_command(
     let flag = "-c";
 
     let mut cmd = tokio::process::Command::new(shell);
+    // Windows：先切 UTF-8 代码页（默认 936/GBK 会把中文输出变成乱码字节）。
+    // 前缀只影响代码页，命令本身的退出码仍是最后一条命令的。
+    #[cfg(target_os = "windows")]
+    if !command.is_empty() {
+        cmd.arg(flag).arg(format!("chcp 65001>nul & {command}"));
+    } else {
+        cmd.arg(flag).arg(command);
+    }
+    #[cfg(not(target_os = "windows"))]
     cmd.arg(flag).arg(command);
     // AI 自装工具目录（home/bin）作为子进程 PATH 前缀；不改父进程/系统 PATH
     let tools_bin = crate::core::PathManager::detect().tools_bin_dir();
@@ -104,32 +113,112 @@ fn build_shell_command(
 /// 把一次 run_command 拖到超时（几十秒）。这里只等这么短，到期就杀进程树。
 const ORPHAN_PIPE_GRACE: Duration = Duration::from_millis(250);
 
-/// 杀掉整棵进程树（直接子进程 + 它留下的后台孙进程）
+/// 杀掉整棵进程树（直接子进程 + 它留下的后台孙进程），返回是否有进程被成功结束
 ///
-/// - Windows：`taskkill /PID <pid> /T /F`（tree kill，免新依赖）
-/// - Unix：run_command 用 `process_group(0)` 让子进程自成进程组，负 pid 即整组 SIGKILL
-async fn kill_process_tree(pid: u32) {
+/// - Unix：`process_group(0)` 让子进程自成进程组，`kill -9 -<pid>` 整组 SIGKILL；
+/// - Windows：根进程还活着时先 `taskkill /T /F`；根已退出（孤儿管道场景）时，
+///   `taskkill /T` 对已死 pid 是空操作，改为**按 ParentProcessId 关系枚举后代逐个杀**。
+///   Windows 进程退出后 PPID 仍保留原父 pid（不会像 Unix 那样被 init 收养），
+///   所以从根 pid 出发仍能找回它遗留的后代。
+async fn kill_process_tree(pid: u32) -> bool {
     if pid == 0 {
-        return;
+        return false;
     }
     #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = tokio::process::Command::new("taskkill");
-        c.args(["/PID", &pid.to_string(), "/T", "/F"]);
-        c
-    };
+    {
+        // 根还活着：`/T` 一次带走整棵树，不必再枚举（枚举要起 PowerShell，几百毫秒）
+        if windows_taskkill(&["/PID", &pid.to_string(), "/T", "/F"]).await {
+            return true;
+        }
+        // 根已退出（孤儿管道）：按 PPID 关系枚举后代逐个杀
+        let mut killed = false;
+        for child in windows_descendants(pid).await {
+            if windows_taskkill(&["/PID", &child.to_string(), "/T", "/F"]).await {
+                killed = true;
+            }
+        }
+        killed
+    }
     #[cfg(not(target_os = "windows"))]
-    let mut cmd = {
-        let mut c = tokio::process::Command::new("kill");
-        c.args(["-9", &format!("-{pid}")]);
-        c
-    };
-    let _ = cmd
+    {
+        tokio::process::Command::new("kill")
+            .args(["-9", &format!("-{pid}")])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+}
+
+/// Windows：执行一次 taskkill，返回是否成功
+#[cfg(target_os = "windows")]
+async fn windows_taskkill(args: &[&str]) -> bool {
+    tokio::process::Command::new("taskkill")
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-        .await;
+        .await
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Windows：枚举 `root` 的全部后代 pid（广度优先，含孙进程）
+///
+/// 用 PowerShell 读一次进程表（Get-CimInstance Win32_Process），拿 PID/PPID 建图。
+/// 根进程已退出也能工作：子进程的 PPID 字段仍指向原父 pid。
+#[cfg(target_os = "windows")]
+async fn windows_descendants(root: u32) -> Vec<u32> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    let mut cmd = tokio::process::Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId),$($_.ParentProcessId)\" }",
+    ]);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let Ok(out) = tokio::time::timeout(Duration::from_secs(8), cmd.output()).await else {
+        return Vec::new();
+    };
+    let Ok(out) = out else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let Some((pid, ppid)) = line.split_once(',') else {
+            continue;
+        };
+        if let (Ok(pid), Ok(ppid)) = (pid.trim().parse::<u32>(), ppid.trim().parse::<u32>()) {
+            children.entry(ppid).or_default().push(pid);
+        }
+    }
+
+    let mut result = Vec::new();
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut queue: VecDeque<u32> = VecDeque::new();
+    queue.push_back(root);
+    while let Some(parent) = queue.pop_front() {
+        if let Some(kids) = children.get(&parent) {
+            for &kid in kids {
+                if kid != root && seen.insert(kid) {
+                    result.push(kid);
+                    queue.push_back(kid);
+                }
+            }
+        }
+    }
+    result
 }
 
 /// 后台把 pipe 读到共享缓冲：grace 到期时也能保留已经读到的输出
@@ -159,7 +248,10 @@ struct OneShotOutput {
     ok: bool,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+    /// 是否检测到残留子进程占用管道
     orphans_killed: bool,
+    /// 树杀是否真的成功（false = 未能结束，文案如实说明）
+    orphans_cleanup_ok: bool,
 }
 
 /// 一次性 spawn 执行命令（孤儿管道 + 进程树收尾）
@@ -217,6 +309,7 @@ async fn run_one_shot(
     // 直接子进程已退出，但管道可能仍被后台孙进程持有（孤儿管道）：
     // 只给 ORPHAN_PIPE_GRACE 让管道自然 EOF；到期就杀树并停止读。
     let mut orphans_killed = false;
+    let mut orphans_cleanup_ok = true;
     {
         let joined = tokio::time::timeout(ORPHAN_PIPE_GRACE, async {
             if let Some(handle) = out_reader.as_mut() {
@@ -234,7 +327,7 @@ async fn run_one_shot(
             if let Some(handle) = err_reader.take() {
                 handle.abort();
             }
-            kill_process_tree(pid).await;
+            orphans_cleanup_ok = kill_process_tree(pid).await;
             orphans_killed = true;
         }
     }
@@ -254,20 +347,43 @@ async fn run_one_shot(
         stdout,
         stderr,
         orphans_killed,
+        orphans_cleanup_ok,
     })
 }
 
 /// 把执行结果渲染成模型可读文本（`[stdout]` / `[stderr]` / `[退出码: N]`）
+/// 子进程字节 → 文本：优先 UTF-8；Windows 上非 UTF-8 输出按 GBK 兜底
+///
+/// Windows 默认代码页常是 936（GBK）：老程序或未切 65001 的片段会输出 GBK 字节，
+/// 直接 `from_utf8_lossy` 会把中文全变成替换符。
+fn decode_output(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => {
+            #[cfg(target_os = "windows")]
+            {
+                let (cow, _, _) = encoding_rs::GBK.decode(bytes);
+                cow.into_owned()
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                String::from_utf8_lossy(bytes).into_owned()
+            }
+        }
+    }
+}
+
 fn render_output(
     stdout: &[u8],
     stderr: &[u8],
     code: i32,
     ok: bool,
     orphans_killed: bool,
+    orphans_cleanup_ok: bool,
 ) -> String {
     let mut result = String::new();
-    let stdout = String::from_utf8_lossy(stdout);
-    let stderr = String::from_utf8_lossy(stderr);
+    let stdout = decode_output(stdout);
+    let stderr = decode_output(stderr);
     if !stdout.is_empty() {
         result.push_str(&format!("[stdout]\n{stdout}"));
     }
@@ -278,7 +394,13 @@ fn render_output(
         result.push_str(&format!("\n[退出码: {code}]"));
     }
     if orphans_killed {
-        result.push_str("\n[残留子进程占用输出管道，已强制结束（输出可能不完整）]");
+        if orphans_cleanup_ok {
+            result.push_str("\n[残留子进程占用输出管道，已强制结束（输出可能不完整）]");
+        } else {
+            result.push_str(
+                "\n[残留子进程占用输出管道，但未能结束残留进程（输出可能不完整）]",
+            );
+        }
     }
     if result.is_empty() {
         result = "命令执行完毕（无输出）".into();
@@ -332,9 +454,17 @@ fn try_builtin_fast_path(command: &str, cwd: Option<&str>) -> Option<Result<Stri
         // echo：仅做空格连接（不解释转义，与最简用法一致）
         "echo" => format!("{}\n", rest.join(" ")),
         // cat：只接受单个文件参数；读不到 / 越界 / 受保护都回落或拒绝
+        //
+        // 相对路径以 `cwd` 参数为基准（不是工作区根）——`run_command("cat a.txt", cwd="sub")`
+        // 必须读 sub/a.txt，与 shell 语义一致；拿不准就回落 shell。
         "cat" if rest.len() == 1 => {
             let raw = rest[0];
-            let resolved = match resolve_within_workspace(raw) {
+            let base = cwd.map(std::path::Path::new);
+            let candidate = match base {
+                Some(dir) if !std::path::Path::new(raw).is_absolute() => dir.join(raw),
+                _ => std::path::PathBuf::from(raw),
+            };
+            let resolved = match resolve_within_roots(&candidate.to_string_lossy(), true) {
                 Ok(p) => p,
                 // 越界：回落 shell，让 shell 报它自己的错误（语义不变）
                 Err(_) => return None,
@@ -490,7 +620,14 @@ impl Tool for RunCommand {
             .await
             {
                 Ok(out) => {
-                    return Ok(render_output(&out.output, &[], out.code, out.code == 0, false));
+                    return Ok(render_output(
+                        &out.output,
+                        &[],
+                        out.code,
+                        out.code == 0,
+                        false,
+                        true,
+                    ));
                 }
                 Err(ShellFailure::Timeout) => {
                     return Err(ToolError::ExecutionFailed(format!(
@@ -511,6 +648,7 @@ impl Tool for RunCommand {
             out.code,
             out.ok,
             out.orphans_killed,
+            out.orphans_cleanup_ok,
         ))
     }
 }
@@ -519,10 +657,16 @@ impl Tool for RunCommand {
 // run_commands — 批量执行（默认并行 4）
 // ---------------------------------------------------------------------------
 
-/// 每条命令输出保留的最大字符数（尾部截断，防止返回文本膨胀）
-const BATCH_OUTPUT_TAIL_CHARS: usize = 1800;
+/// 成功条只保留一行摘要的字符数（避免 20 条命令把上下文塞满）
+const BATCH_SUCCESS_LINE_CHARS: usize = 200;
+/// 失败条保留的尾部字符数（保留真正的错误信息）
+const BATCH_FAILURE_TAIL_CHARS: usize = 600;
 /// 批量默认并发度
 const BATCH_DEFAULT_CONCURRENCY: usize = 4;
+/// 一批最多允许的命令条数（防止一次调用塞几百条）
+const BATCH_MAX_COMMANDS: usize = 20;
+/// 整批总超时（秒）：超过后未跑完的条目标记为未执行
+const BATCH_TOTAL_DEADLINE_SECS: u64 = 300;
 
 pub struct RunCommands {
     proxy_url: Option<String>,
@@ -545,6 +689,29 @@ fn truncate_tail(s: &str, max: usize) -> (String, bool) {
         format!("…[已截断，仅保留末尾 {max} 字符；原始 {total} 字符]\n{tail}"),
         true,
     )
+}
+
+/// 批量结果压缩：成功条 → 一行摘要；失败条 → 保留尾部错误
+fn compress_batch_output(text: &str, ok: bool) -> (String, bool) {
+    if ok {
+        let line = text
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && *l != "[stdout]" && *l != "[stderr]")
+            .unwrap_or("");
+        let total = line.chars().count();
+        if total <= BATCH_SUCCESS_LINE_CHARS {
+            (format!("[成功] {line}"), false)
+        } else {
+            let head: String = line.chars().take(BATCH_SUCCESS_LINE_CHARS).collect();
+            (
+                format!("[成功] {head}…（原始 {total} 字符）"),
+                true,
+            )
+        }
+    } else {
+        truncate_tail(text, BATCH_FAILURE_TAIL_CHARS)
+    }
 }
 
 #[async_trait]
@@ -578,6 +745,11 @@ impl Tool for RunCommands {
                 ParamType::Integer,
                 "每条命令的默认超时秒数（默认 60）",
             ),
+            ParamDef::optional(
+                "total_timeout",
+                ParamType::Integer,
+                "整批总超时秒数（默认 300；到期未跑的条目标记为未执行）",
+            ),
         ]
     }
     async fn execute(&self, args: Value) -> Result<String, ToolError> {
@@ -587,6 +759,12 @@ impl Tool for RunCommands {
             .ok_or_else(|| ToolError::InvalidParam("commands 必须是字符串数组".into()))?;
         if list.is_empty() {
             return Err(ToolError::InvalidParam("commands 不能为空".into()));
+        }
+        if list.len() > BATCH_MAX_COMMANDS {
+            return Err(ToolError::InvalidParam(format!(
+                "commands 最多 {BATCH_MAX_COMMANDS} 条（本次 {} 条）",
+                list.len()
+            )));
         }
 
         // 解析成 (命令, 超时)
@@ -650,19 +828,35 @@ impl Tool for RunCommands {
             let duration_ms = started.elapsed().as_millis() as u64;
             match result {
                 Ok(out) => {
-                    let text = render_output(&out.stdout, &out.stderr, out.code, out.ok, out.orphans_killed);
-                    let (truncated_text, truncated) = truncate_tail(&text, BATCH_OUTPUT_TAIL_CHARS);
-                    (index, out.code as i64, duration_ms, truncated_text, truncated)
+                    let text = render_output(
+                        &out.stdout,
+                        &out.stderr,
+                        out.code,
+                        out.ok,
+                        out.orphans_killed,
+                        out.orphans_cleanup_ok,
+                    );
+                    let (compressed, truncated) = compress_batch_output(&text, out.ok);
+                    (index, out.code as i64, duration_ms, compressed, truncated)
                 }
                 Err(e) => {
                     // 超时/启动失败：exit_code = -1，错误文本同样截断
-                    let (text, truncated) = truncate_tail(&e.to_string(), BATCH_OUTPUT_TAIL_CHARS);
+                    let (text, truncated) =
+                        truncate_tail(&e.to_string(), BATCH_FAILURE_TAIL_CHARS);
                     (index, -1, duration_ms, text, truncated)
                 }
             }
         }
 
-        let mut results: Vec<(usize, i64, u64, String, bool)> = Vec::with_capacity(jobs.len());
+        let total_timeout = args
+            .get("total_timeout")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(BATCH_TOTAL_DEADLINE_SECS);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(total_timeout);
+        let job_count = jobs.len();
+
+        let mut results: Vec<(usize, i64, u64, String, bool)> = Vec::with_capacity(job_count);
+        let mut timed_out = false;
         if parallel {
             let semaphore = Arc::new(tokio::sync::Semaphore::new(BATCH_DEFAULT_CONCURRENCY));
             let mut join_set = tokio::task::JoinSet::new();
@@ -676,20 +870,52 @@ impl Tool for RunCommands {
                     run_job(proxy, index, command, timeout, cwd).await
                 });
             }
-            while let Some(joined) = join_set.join_next().await {
-                match joined {
-                    Ok(item) => results.push(item),
-                    Err(e) => results.push((usize::MAX, -1, 0, format!("任务 panic: {e}"), false)),
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(deadline) => {
+                        timed_out = true;
+                        join_set.abort_all();
+                        break;
+                    }
+                    joined = join_set.join_next() => match joined {
+                        Some(Ok(item)) => results.push(item),
+                        Some(Err(e)) => {
+                            results.push((usize::MAX, -1, 0, format!("任务 panic: {e}"), false));
+                        }
+                        None => break,
+                    }
                 }
             }
             results.sort_by_key(|r| r.0);
         } else {
             for (index, (command, timeout_arg)) in jobs.into_iter().enumerate() {
+                if tokio::time::Instant::now() >= deadline {
+                    timed_out = true;
+                    break;
+                }
                 let timeout = default_timeout.unwrap_or(timeout_arg);
                 results.push(
                     run_job(self.proxy_url.clone(), index, command, timeout, cwd.clone()).await,
                 );
             }
+        }
+
+        // 总超时：给没跑到的条目补占位，别让模型以为它们成功/不存在
+        if timed_out {
+            let done: std::collections::HashSet<usize> = results.iter().map(|r| r.0).collect();
+            for index in 0..job_count {
+                if !done.contains(&index) {
+                    results.push((
+                        index,
+                        -1,
+                        0,
+                        format!("未执行（批量总超时 {total_timeout}s）"),
+                        false,
+                    ));
+                }
+            }
+            results.sort_by_key(|r| r.0);
         }
 
         let total_ms = start_all.elapsed().as_millis() as u64;
@@ -708,6 +934,7 @@ impl Tool for RunCommands {
         let payload = serde_json::json!({
             "parallel": parallel,
             "total_duration_ms": total_ms,
+            "timed_out": timed_out,
             "results": items,
         });
         serde_json::to_string_pretty(&payload)
@@ -746,5 +973,61 @@ impl Tool for GetCurrentTime {
         let minutes = (abs % 3600) / 60;
         let dt = local.format("%Y-%m-%d %H:%M:%S");
         Ok(format!("{dt} (UTC{sign}{hours:02}:{minutes:02})"))
+    }
+}
+
+#[cfg(test)]
+mod s2_tests {
+    use super::*;
+
+    /// 5：GBK 字节兜底解码（Windows 默认代码页 936 的输出）
+    #[test]
+    fn test_decode_output_gbk_fallback() {
+        let (gbk, _, _) = encoding_rs::GBK.encode("你好，世界");
+        let text = decode_output(&gbk);
+        assert_eq!(text, "你好，世界", "GBK 输出应能正确解码: {text}");
+        // 合法 UTF-8 保持原样（不做 GBK 误判）
+        assert_eq!(decode_output("你好".as_bytes()), "你好");
+    }
+
+    /// 7：批量结果压缩 —— 成功只留一行摘要，失败保留尾部
+    #[test]
+    fn test_compress_batch_output() {
+        let ok_text = "[stdout]\nhello world\nsecond line\n";
+        let (ok, truncated) = compress_batch_output(ok_text, true);
+        assert!(ok.starts_with("[成功] hello world"), "{ok}");
+        assert!(!truncated);
+        assert!(!ok.contains("second line"), "成功条不应带整段输出: {ok}");
+
+        let long = "x".repeat(2000);
+        let (short, truncated) = compress_batch_output(&long, true);
+        assert!(truncated);
+        assert!(short.chars().count() < 300, "{}", short.chars().count());
+
+        let fail_text = "[stderr]\nboom: detail\n[退出码: 1]";
+        let (fail, _) = compress_batch_output(fail_text, false);
+        assert!(fail.contains("boom: detail"), "{fail}");
+    }
+
+    /// 1：树杀真有效 —— 孤儿场景下孙进程被结束（Windows）
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_windows_descendants_lists_children() {
+        // 直接验证枚举函数本身：起一个后台子进程，root=当前进程 pid 应能找回它
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let child = tokio::process::Command::new("cmd")
+                .args(["/C", "ping -n 6 127.0.0.1 >nul"])
+                .spawn()
+                .expect("spawn helper");
+            let child_pid = child.id().unwrap_or(0);
+            let descendants = windows_descendants(std::process::id()).await;
+            assert!(
+                descendants.contains(&child_pid),
+                "应能从父进程找回子进程 {child_pid}: {descendants:?}"
+            );
+            let killed = kill_process_tree(child_pid).await;
+            assert!(killed, "应能杀掉 helper 进程");
+        });
     }
 }

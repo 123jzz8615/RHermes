@@ -369,6 +369,34 @@ pub(crate) fn proxy_fallback_error(proxy: &str, proxy_err: &str, direct_err: &st
     )
 }
 
+/// 流式读取响应体，超过 `limit` 立即中止（不等读完）
+///
+/// 只依赖 Content-Length 是不够的：chunked 编码或恶意的无 CL 响应会把内存打爆。
+async fn read_body_limited(
+    resp: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, ToolError> {
+    use futures_util::StreamExt;
+    let mut stream = resp.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| ToolError::ExecutionFailed(format!("读取响应失败: {e}")))?;
+        push_limited(&mut buf, &chunk, limit)?;
+    }
+    Ok(buf)
+}
+
+/// 把一块字节并入缓冲，超过上限就报错（纯函数，便于测试）
+fn push_limited(buf: &mut Vec<u8>, chunk: &[u8], limit: usize) -> Result<(), ToolError> {
+    if buf.len() + chunk.len() > limit {
+        return Err(ToolError::ExecutionFailed(format!(
+            "目标文件过大（超过 5MB），web_fetch 限制 5MB"
+        )));
+    }
+    buf.extend_from_slice(chunk);
+    Ok(())
+}
+
 /// 外部内容统一用 `<untrusted>` 包裹（安全约束，所有返回路径共用）
 pub(crate) fn wrap_untrusted(body: &str) -> String {
     format!("<untrusted>
@@ -514,7 +542,7 @@ impl Tool for WebFetch {
             }
         }
 
-        // 4. Content-Length 检查（>5MB 拒绝）
+        // 4. Content-Length 预检（>5MB 拒绝）；没有 CL（chunked）时靠流式上限兜底
         const MAX_SIZE: u64 = 5 * 1024 * 1024;
         if let Some(cl) = resp.headers().get("content-length") {
             if let Some(size) = cl.to_str().ok().and_then(|s| s.parse::<u64>().ok()) {
@@ -527,10 +555,9 @@ impl Tool for WebFetch {
             }
         }
 
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("读取响应失败: {e}")))?;
+        // 流式读取 + 硬上限：chunked / 无 Content-Length 的响应也不能无限吃内存
+        let body_bytes = read_body_limited(resp, MAX_SIZE as usize).await?;
+        let body = String::from_utf8_lossy(&body_bytes).to_string();
 
         // HTML：解析成结构文档 → 写入缓存 → 默认返回结构摘要（section=<n> 取整节）
         if content_type.contains("text/html") {
@@ -565,5 +592,23 @@ impl Tool for WebFetch {
             url, text, extra,
         );
         Ok(format!("<untrusted>\n{result}\n</untrusted>"))
+    }
+}
+
+#[cfg(test)]
+mod s2_tests {
+    use super::*;
+
+    /// 8：无 Content-Length 时按块累计，超限立即中止
+    #[test]
+    fn test_push_limited_enforces_hard_cap() {
+        let mut buf = Vec::new();
+        push_limited(&mut buf, &vec![b'a'; 1024], 5 * 1024 * 1024).unwrap();
+        assert_eq!(buf.len(), 1024);
+
+        let mut small = Vec::new();
+        let err = push_limited(&mut small, &vec![b'x'; 2048], 1024).unwrap_err();
+        assert!(err.to_string().contains("目标文件过大"), "{err}");
+        assert!(small.is_empty(), "超限块不应写入缓冲");
     }
 }

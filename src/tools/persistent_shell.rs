@@ -4,9 +4,13 @@
 //! 开启后进程内保留一个 shell（Windows `cmd.exe /V:ON /Q /D /K`，Unix `sh`），
 //! 连续命令共享工作目录/环境变量，省掉每次启动 shell 的开销。
 //!
-//! 每条命令用唯一 sentinel 收尾取退出码：
-//! - Windows：`echo __RHERMES_END__!ERRORLEVEL!`（`/V:ON` 延迟展开，取的是上一条命令的码）
-//! - Unix：`echo __RHERMES_END__$?`
+//! 每条命令用**每会话随机 nonce** 收尾取退出码，整行匹配 `<nonce> <code>`
+//! （不做子串匹配，命令输出里恰好含标记也不会截断/串位）：
+//! - Windows：`echo <nonce>!ERRORLEVEL!`（`/V:ON` 延迟展开，取的是上一条命令的码）
+//! - Unix：`echo <nonce>$?`
+//!
+//! stdin 隔离：命令统一在 `( … ) < nul`（Windows）/ `{ …; } < /dev/null`（Unix）
+//! 里执行——读 stdin 的命令（`more` / `sort` / `git commit`）立即 EOF，不会吞掉 sentinel。
 //!
 //! 语义取舍：
 //! - stderr 用 `2>&1` 合并进 stdout（保持输出顺序，简化 sentinel 识别）；
@@ -24,7 +28,8 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex as AsyncMutex;
 
-/// 结束标记前缀
+/// 旧版固定结束标记前缀（仅作兼容/文档参考；实际 sentinel 是每会话随机 nonce）
+#[allow(dead_code)]
 pub const SENTINEL: &str = "__RHERMES_END__";
 
 /// 一次命令的结果
@@ -48,6 +53,10 @@ struct ShellSession {
     child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
     stdout: BufReader<tokio::process::ChildStdout>,
+    /// 每会话随机 nonce：sentinel 行 = `<nonce> <code>`（整行匹配，不做子串匹配）
+    nonce: String,
+    /// Windows：是否已发送 `chcp 65001`（UTF-8 输出，避免 GBK 乱码）
+    chcp_done: bool,
 }
 
 impl ShellSession {
@@ -76,6 +85,8 @@ impl ShellSession {
             child,
             stdin,
             stdout: BufReader::new(stdout),
+            nonce: format!("__RHERMES_END_{:x}__", rand::random::<u64>()),
+            chcp_done: false,
         })
     }
 
@@ -86,12 +97,36 @@ impl ShellSession {
     /// 执行一条命令：写入「命令 + 换行 + sentinel」后读到 sentinel 行为止
     async fn run(&mut self, command: &str, timeout: Duration) -> Result<ShellOutput, ShellFailure> {
         let run = async {
-            // 2>&1 合并 stderr（顺序保留）；先补一个空行，避免上一条没换行时
-            // sentinel 粘在输出行尾
+            // Windows 首条命令前切 UTF-8 代码页，避免 GBK 输出乱码
             #[cfg(target_os = "windows")]
-            let script = format!("{command} 2>&1\r\necho.\r\necho {SENTINEL}!ERRORLEVEL!\r\n");
+            if !self.chcp_done {
+                self.chcp_done = true;
+                self.stdin
+                    .write_all(b"chcp 65001>nul\r\n")
+                    .await
+                    .map_err(|e| ShellFailure::Io(format!("写入 shell 失败: {e}")))?;
+                self.stdin
+                    .flush()
+                    .await
+                    .map_err(|e| ShellFailure::Io(format!("写入 shell 失败: {e}")))?;
+            }
+
+            // 2>&1 合并 stderr（顺序保留）；命令在子 shell 组里执行并把 stdin
+            // 重定向到 null——`more`/`sort`/`git commit` 这类读 stdin 的命令立即 EOF，
+            // 不会把 sentinel 吞掉。先补一个空行，避免上一条没换行时 sentinel 粘行尾。
+            // 注意：不能把命令包进 `( … ) < nul` —— cmd 会把重定向块当独立上下文执行，
+            // 块里的 `cd` 不会留在本会话（会破坏「同会话 cd 持续」语义）。
+            // 直接给命令行追加 `< nul`：单条命令/命令链的最后一条都立即得到 EOF。
+            #[cfg(target_os = "windows")]
+            let script = format!(
+                "{command} < nul 2>&1\r\necho.\r\necho {}!ERRORLEVEL!\r\n",
+                self.nonce
+            );
             #[cfg(not(target_os = "windows"))]
-            let script = format!("{command} 2>&1\necho\necho {SENTINEL}$?\n");
+            let script = format!(
+                "{command} < /dev/null 2>&1\necho\necho {}$?\n",
+                self.nonce
+            );
 
             self.stdin
                 .write_all(script.as_bytes())
@@ -120,12 +155,17 @@ impl ShellSession {
                     end -= 1;
                 }
                 let trimmed = &line[..end];
-                if let Some(pos) = find_sentinel(trimmed) {
-                    let code = std::str::from_utf8(&trimmed[pos + SENTINEL.len()..])
-                        .ok()
-                        .and_then(|s| s.trim().parse::<i32>().ok())
-                        .unwrap_or(-1);
+                if let Some(code) = parse_sentinel(trimmed, &self.nonce) {
                     return Ok(ShellOutput { code, output });
+                }
+                // 行里出现 nonce 却解析不出退出码 → 输出流已错位：按会话损坏处理
+                if trimmed
+                    .windows(self.nonce.len())
+                    .any(|w| w == self.nonce.as_bytes())
+                {
+                    return Err(ShellFailure::Io(
+                        "常驻 shell 输出流错位（sentinel 解析失败），已丢弃会话".into(),
+                    ));
                 }
                 output.extend_from_slice(&line);
             }
@@ -139,10 +179,19 @@ impl ShellSession {
     }
 }
 
-/// 在行内找 sentinel（兼容前面残留内容）
-fn find_sentinel(line: &[u8]) -> Option<usize> {
-    line.windows(SENTINEL.len())
-        .position(|w| w == SENTINEL.as_bytes())
+/// 整行匹配 `<nonce> <code>`：前缀必须是 nonce，其余必须是纯数字退出码。
+///
+/// 不做子串匹配：命令输出里恰好含 `__RHERMES_END__` 之类的字面量时，
+/// 旧实现会把输出截断、把真 sentinel 留在管道里导致下一条命令串位。
+fn parse_sentinel(line: &[u8], nonce: &str) -> Option<i32> {
+    // 行首可能有 PROMPT（`PROMPT=$S` 会输出一个空格），先去掉首尾空白再匹配
+    let text = std::str::from_utf8(line).ok()?.trim();
+    let rest = text.strip_prefix(nonce)?;
+    let rest = rest.trim();
+    if rest.is_empty() || !rest.chars().all(|c| c.is_ascii_digit() || c == '-') {
+        return None;
+    }
+    rest.parse::<i32>().ok()
 }
 
 /// 常驻 shell 上限：不同会话/cwd 各一个，超过则淘汰最久未用的空闲会话
@@ -240,4 +289,35 @@ pub async fn persistent_shell_alive() -> bool {
     guard
         .values_mut()
         .any(|session| matches!(session.child.try_wait(), Ok(None)))
+}
+
+#[cfg(test)]
+mod s2_tests {
+    use super::*;
+
+    /// 3：sentinel 必须整行匹配 `<nonce> <code>`，子串不算
+    #[test]
+    fn test_parse_sentinel_requires_whole_line() {
+        let nonce = "__RHERMES_END_abc__";
+        assert_eq!(
+            parse_sentinel(format!("{nonce} 0").as_bytes(), nonce),
+            Some(0)
+        );
+        assert_eq!(
+            parse_sentinel(format!("{nonce} -1").as_bytes(), nonce),
+            Some(-1)
+        );
+        // 行内其它位置出现 nonce（旧实现会误判）
+        assert_eq!(
+            parse_sentinel(format!("prefix {nonce} 0").as_bytes(), nonce),
+            None
+        );
+        // 旧固定标记不再被当成 sentinel
+        assert_eq!(parse_sentinel(b"__RHERMES_END__ 0", nonce), None);
+        // nonce 之后不是数字
+        assert_eq!(
+            parse_sentinel(format!("{nonce} abc").as_bytes(), nonce),
+            None
+        );
+    }
 }

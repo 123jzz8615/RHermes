@@ -471,13 +471,39 @@ const PROTECTED_FILES: &[&str] = &[
 /// - 以 `/<protected>` 结尾  → 匹配（如 `a/etc/passwd` → 匹配 `/etc/passwd`）
 /// - 整个路径就是 protected → 匹配（如 `.env`）
 ///
-/// 不使用 `contains()` 避免误报（如 `config.toml.bak` 被错判为 `config.toml`）。
+/// 不使用 `contains()` 避免 `config.toml.bak` 被 `config.toml` 误命中——但备份文件
+/// 现在**单独**按「受保护文件名 + .bak/.bak.N」规则匹配（见下方 `strip_backup_suffix`）。
 pub(crate) fn is_protected_path(path: &str) -> bool {
     let normalized = path.replace('\\', "/").to_lowercase();
-    PROTECTED_FILES.iter().any(|p| {
-        let p = p.to_lowercase();
-        normalized == p || normalized.ends_with(&format!("/{p}"))
-    })
+    let matches_protected = |candidate: &str| {
+        PROTECTED_FILES.iter().any(|p| {
+            let p = p.to_lowercase();
+            candidate == p || candidate.ends_with(&format!("/{p}"))
+        })
+    };
+    if matches_protected(&normalized) {
+        return true;
+    }
+    // 备份副本同样受保护：`config.toml.bak` / `.env.bak.1` / `secrets.toml.bak.2026-12-29`
+    // 都包含与原件相同的密钥，不能因为多了后缀就被读出来。
+    matches_protected(&strip_backup_suffix(&normalized))
+}
+
+/// 去掉备份后缀：`.env.bak`、`.env.bak.3`、`.env.bak.2026-12-29` → `.env`
+///
+/// 只认 `.bak` 本身与 `.bak.<非空>`（安装备份用 `.bak` / `.bak.N`；时间戳后缀也覆盖）。
+fn strip_backup_suffix(path: &str) -> String {
+    if let Some(base) = path.strip_suffix(".bak") {
+        return base.to_string();
+    }
+    if let Some(idx) = path.rfind(".bak.") {
+        // `.bak.` 之后必须还有内容，且不是另一个路径分隔符
+        let rest = &path[idx + 5..];
+        if !rest.is_empty() && !rest.contains('/') {
+            return path[..idx].to_string();
+        }
+    }
+    path.to_string()
 }
 
 /// [`is_protected_path`] 的 NTFS 数据流变体：`.env::$DATA` / `.env:backup` 的文件本体都是 `.env`
@@ -690,4 +716,29 @@ pub(crate) fn real_target_forbidden(path: &Path, canon_roots: &[PathBuf]) -> boo
             !inside || is_protected_path_or_stream(&real.to_string_lossy())
         })
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod s2_tests {
+    use super::*;
+
+    /// 10：备份副本同样按受保护文件处理
+    #[test]
+    fn test_protected_backup_copies() {
+        for p in [
+            ".env.bak",
+            "a/.env.bak",
+            "a/.env.bak.1",
+            "config.toml.bak",
+            "x/config.toml.bak.3",
+            "secrets.toml.bak.2026-12-29",
+            ".env.bak.2",
+        ] {
+            assert!(is_protected_path(p), "备份文件应受保护: {p}");
+        }
+        // 非受保护文件 / 只是名字里带 bak 的普通文件不受影响
+        for p in ["notes.env", "config.toml.md", "mybackup.txt", "a/env.example"] {
+            assert!(!is_protected_path(p), "不应误报: {p}");
+        }
+    }
 }
