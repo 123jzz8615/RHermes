@@ -3,9 +3,9 @@
   "generated": "2026-12-30",
   "totals": {
     "files": 123,
-    "lines": 67784,
-    "pub_fns": 665,
-    "tests": 865,
+    "lines": 67988,
+    "pub_fns": 667,
+    "tests": 870,
     "traits": [
       "Approver",
       "Channel",
@@ -35,9 +35,9 @@
     },
     "agent": {
       "files": 10,
-      "lines": 10480,
+      "lines": 10556,
       "pub_fns": 117,
-      "tests": 133,
+      "tests": 135,
       "traits": [
         "EventSink"
       ],
@@ -63,9 +63,9 @@
     },
     "channel": {
       "files": 12,
-      "lines": 4760,
-      "pub_fns": 49,
-      "tests": 34,
+      "lines": 4842,
+      "pub_fns": 51,
+      "tests": 36,
       "traits": [
         "Channel",
         "WeComStreamApi"
@@ -96,7 +96,7 @@
     },
     "gateway": {
       "files": 3,
-      "lines": 1354,
+      "lines": 1355,
       "pub_fns": 6,
       "tests": 7,
       "traits": [],
@@ -143,9 +143,9 @@
     },
     "lib": {
       "files": 1,
-      "lines": 1079,
+      "lines": 1124,
       "pub_fns": 3,
-      "tests": 3,
+      "tests": 4,
       "traits": [],
       "deps": [
         "channel",
@@ -362,7 +362,7 @@
       "tests": 6
     },
     "agent/memory.rs": {
-      "lines": 1731,
+      "lines": 1765,
       "deps": [],
       "mods": [],
       "pub_fns": 29,
@@ -375,7 +375,7 @@
         "MemoryError"
       ],
       "pub_traits": [],
-      "tests": 28
+      "tests": 29
     },
     "agent/mod.rs": {
       "lines": 22,
@@ -435,7 +435,7 @@
       "tests": 22
     },
     "agent/session.rs": {
-      "lines": 2839,
+      "lines": 2881,
       "deps": [
         "agent",
         "api",
@@ -451,7 +451,7 @@
         "AgentSession"
       ],
       "pub_traits": [],
-      "tests": 27
+      "tests": 28
     },
     "agent/skill.rs": {
       "lines": 1051,
@@ -528,17 +528,17 @@
       "tests": 0
     },
     "channel/manager.rs": {
-      "lines": 131,
+      "lines": 213,
       "deps": [
         "channel"
       ],
       "mods": [],
-      "pub_fns": 13,
+      "pub_fns": 15,
       "pub_structs": [
         "ChannelManager"
       ],
       "pub_traits": [],
-      "tests": 0
+      "tests": 2
     },
     "channel/mod.rs": {
       "lines": 167,
@@ -921,7 +921,7 @@
       "tests": 5
     },
     "gateway/mod.rs": {
-      "lines": 738,
+      "lines": 739,
       "deps": [
         "channel",
         "core"
@@ -1087,7 +1087,7 @@
       "tests": 7
     },
     "lib.rs": {
-      "lines": 1079,
+      "lines": 1124,
       "deps": [
         "channel",
         "core",
@@ -1125,7 +1125,7 @@
         "DebugCommand"
       ],
       "pub_traits": [],
-      "tests": 3
+      "tests": 4
     },
     "main.rs": {
       "lines": 4,

@@ -43,6 +43,14 @@
 - **已知限制**：docx 公式（OMML）暂不支持——docx-rs 0.4.20 无数学模型，为避免新增依赖，本次不实现。
 
 ### 修复
+- **审查 B · M 级 7 条（2026-12-30）**：
+  - **M-1** architecture 工具表补 `run_commands`，系统行与 39 个内置工具对齐。
+  - **M-2** README 工具分母 `12/37` → `12/39`（11 个常驻 + 命中分组；分母为 39 内置工具）。
+  - **M-3** CI：`cargo build/test` 加 `--locked`；新增 `cargo clippy --all-targets --locked` **非阻断**步骤（当前约 290 条 lint，清零另立任务）；`cargo fmt --check` 未加——仓库尚未整体 rustfmt（`cargo fmt --check` 不通过），加步骤会立刻红。
+  - **M-4** 记忆检索/列举不再 `filter_map(|r| r.ok())` 静默吞行：新增 `collect_ok` 逐行 warn 并统计跳过数（3 处调用点）。
+  - **M-5** ChannelManager 保存每个 channel 的 JoinHandle；新增 `shutdown_and_wait()`：广播后逐个 join（最多 5s），任务 panic/异常以 `tracing::error!` 记录，不再被 `.ok()` 吞。
+  - **M-6** 流式回合增加整轮硬上限 10 分钟（`STREAM_TURN_DEADLINE`）；单事件等待 120s 常量化为 `STREAM_EVENT_TIMEOUT`，注释同步改正（原注释误写 30s）。
+  - **M-7** 日志默认级别 `rhermes=debug` → `rhermes=info`；日志文件超 10 MB 时轮转为 `<log>.1`（覆盖旧 `.1`，不引 tracing-appender）；Gateway 入站消息内容日志降为 `debug` 并截断 80 字符。
 - **审查 A · M 级 15 条（2026-12-30）**：
   13. `run_commands` 单条 `{cmd,timeout}` 现在**覆盖**全局 `timeout`（此前反了），并把"未传"与"传了 60"区分开（`Option<u64>`）。
   14. 孤儿管道判定改为**按输出进展**：连续 250ms 零字节进展才算孤儿，大输出仍在流动时不误报（另设 30s 兜底），不再 abort 活跃 reader。
