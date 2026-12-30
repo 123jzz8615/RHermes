@@ -43,6 +43,22 @@
 - **已知限制**：docx 公式（OMML）暂不支持——docx-rs 0.4.20 无数学模型，为避免新增依赖，本次不实现。
 
 ### 修复
+- **审查 A · M 级 15 条（2026-12-30）**：
+  13. `run_commands` 单条 `{cmd,timeout}` 现在**覆盖**全局 `timeout`（此前反了），并把"未传"与"传了 60"区分开（`Option<u64>`）。
+  14. 孤儿管道判定改为**按输出进展**：连续 250ms 零字节进展才算孤儿，大输出仍在流动时不误报（另设 30s 兜底），不再 abort 活跃 reader。
+  15. `run_one_shot` 的 stdout/stderr 缓冲各设 **10 MB 硬上限**：超限继续排空但停止累积，输出末尾标注「已截断」。
+  16. `read_file` 缓存改为**实例化 `FileCache`**（容量/字节上限可配），测试用局部实例断言，不再依赖进程级全局计数（消除测试相互干扰）。
+  17. 缓存 key 增加平台细签名：Unix `ctime`+`inode`、Windows `created`；NTFS 的 mtime 本身 100ns 精度，FAT 等粗粒度 FS 仍可能漏判（已在注释中说明）。
+  18. `web_fetch` 摘要预算：`max_chars` 缺省时才用 3800 默认值；显式传参按 `min(max_chars, 8000)` 生效，超过 8000 会在摘要末尾明说「已按上限截断」。
+  19. 网页文档缓存只存 **2xx**；缓存 key 做最小规范化（scheme/host 小写、去尾斜杠，保留 query）。
+  20. MCP `initialize` 声明支持版本表（`SUPPORTED_PROTOCOLS=["2024-11-05"]`），客户端版本不在表内就回服务端最新版本，不再原样回显。
+  21. MCP 批量数组请求逐条处理并返回响应数组（空批量回 -32600），不再静默丢弃。
+  22. MCP 协议层错误与执行期错误分离：未知/未暴露工具、缺 `name`、`arguments` 非对象 → **-32602 Invalid params**；缺省/错误 `"jsonrpc"` → -32600；`isError: true` 只用于工具执行失败。
+  23. MCP stdio 主循环每条消息独立 task（慢工具不阻塞后续请求），stdout 用 `Arc<Mutex>` 串行写；单条 content 文本上限 20,000 字符。
+  24. `mcp serve` 配置读取失败 → 写 stderr 并返回错误（非 0 退出），不再静默用默认 workspace。
+  25. 备份文件用 `create_new(true)` **抢占式**创建（`.bak`/`.bak.N`，兜底「时间戳+pid」），并发备份不会互相覆盖。
+  27. `mcp import/setup/remove` 改用 `toml_edit` 点式编辑 config.toml：只改 `mcp.enabled` / `mcp.servers.<name>`，**保留用户手写注释与其它配置**（新增直接依赖 `toml_edit 0.22`，原本已在锁文件里）。
+  28. `run_commands` 工具描述显式声明：批量始终走一次性 spawn，不继承 `persistent_shell` 的 cd/环境变量。
 - **审查 B · S2 十项（2026-12-30）**：
   1. **gateway stop/start 跨平台**：新增 `process_running()`（Windows `tasklist` / POSIX `kill -0`）与 `terminate_process()`（Windows `taskkill /F` / POSIX `kill -TERM`），替换三处裸 `taskkill`/`tasklist`；Linux/macOS 上 `gateway stop` 与重复启动检测不再 NotFound/静默失效。
   2. **通道状态错误截断按字符**：`truncate_chars()` 替代 `&e[..40]` 字节切片，中文错误串不再可能 panic。

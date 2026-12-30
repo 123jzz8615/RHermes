@@ -3,9 +3,9 @@
   "generated": "2026-12-30",
   "totals": {
     "files": 123,
-    "lines": 67042,
-    "pub_fns": 664,
-    "tests": 851,
+    "lines": 67784,
+    "pub_fns": 665,
+    "tests": 865,
     "traits": [
       "Approver",
       "Channel",
@@ -117,9 +117,9 @@
     },
     "install_ops": {
       "files": 1,
-      "lines": 519,
+      "lines": 575,
       "pub_fns": 8,
-      "tests": 9,
+      "tests": 10,
       "traits": [],
       "deps": []
     },
@@ -163,9 +163,9 @@
     },
     "mcp": {
       "files": 9,
-      "lines": 3230,
+      "lines": 3489,
       "pub_fns": 65,
-      "tests": 30,
+      "tests": 34,
       "traits": [
         "McpResourceSource"
       ],
@@ -215,9 +215,9 @@
     },
     "tools": {
       "files": 34,
-      "lines": 17889,
-      "pub_fns": 107,
-      "tests": 233,
+      "lines": 18316,
+      "pub_fns": 108,
+      "tests": 242,
       "traits": [
         "Approver",
         "Tool",
@@ -958,7 +958,7 @@
       "tests": 1
     },
     "install_ops.rs": {
-      "lines": 519,
+      "lines": 575,
       "deps": [],
       "mods": [],
       "pub_fns": 8,
@@ -966,7 +966,7 @@
         "InitAction"
       ],
       "pub_traits": [],
-      "tests": 9
+      "tests": 10
     },
     "judge/client.rs": {
       "lines": 227,
@@ -1167,7 +1167,7 @@
       "tests": 0
     },
     "mcp/import.rs": {
-      "lines": 500,
+      "lines": 599,
       "deps": [
         "core"
       ],
@@ -1196,7 +1196,7 @@
       "tests": 0
     },
     "mcp/server.rs": {
-      "lines": 333,
+      "lines": 494,
       "deps": [
         "tools"
       ],
@@ -1206,10 +1206,10 @@
         "McpServerState"
       ],
       "pub_traits": [],
-      "tests": 5
+      "tests": 9
     },
     "mcp/setup.rs": {
-      "lines": 246,
+      "lines": 245,
       "deps": [
         "core"
       ],
@@ -1445,7 +1445,7 @@
       "tests": 0
     },
     "tools/builtin_tests.rs": {
-      "lines": 2518,
+      "lines": 2578,
       "deps": [
         "core",
         "tools"
@@ -1454,7 +1454,7 @@
       "pub_fns": 0,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 87
+      "tests": 89
     },
     "tools/delegate.rs": {
       "lines": 59,
@@ -1484,7 +1484,7 @@
       "tests": 17
     },
     "tools/exec.rs": {
-      "lines": 1033,
+      "lines": 1126,
       "deps": [
         "tools"
       ],
@@ -1496,10 +1496,10 @@
         "GetCurrentTime"
       ],
       "pub_traits": [],
-      "tests": 3
+      "tests": 4
     },
     "tools/fs.rs": {
-      "lines": 737,
+      "lines": 896,
       "deps": [
         "tools"
       ],
@@ -1513,7 +1513,7 @@
         "WriteFile"
       ],
       "pub_traits": [],
-      "tests": 0
+      "tests": 3
     },
     "tools/hooks.rs": {
       "lines": 222,
@@ -1871,7 +1871,7 @@
       "tests": 3
     },
     "tools/web.rs": {
-      "lines": 614,
+      "lines": 663,
       "deps": [
         "tools"
       ],
@@ -1882,13 +1882,13 @@
         "WebFetch"
       ],
       "pub_traits": [],
-      "tests": 1
+      "tests": 2
     },
     "tools/web_digest.rs": {
-      "lines": 504,
+      "lines": 570,
       "deps": [],
       "mods": [],
-      "pub_fns": 12,
+      "pub_fns": 13,
       "pub_structs": [
         "DocSection",
         "ParsedDoc",
@@ -1896,7 +1896,7 @@
         "PageCache"
       ],
       "pub_traits": [],
-      "tests": 6
+      "tests": 8
     },
     "tools/workspace.rs": {
       "lines": 195,

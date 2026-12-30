@@ -618,7 +618,7 @@ rhermes secret remove <NAME>    # 删除密钥
 
 ## 14b. RHermes 作为 MCP server (`mcp/server.rs`)
 
-- **描述**：`rhermes mcp serve` 把 RHermes 变成 stdio MCP server（JSON-RPC 2.0，一行一条消息），供其它 Agent/编辑器调用
+- **描述**：`rhermes mcp serve` 把 RHermes 变成 stdio MCP server（JSON-RPC 2.0，一行一条消息；支持批量数组；参数级错误回 -32602、未知方法 -32601、非法请求 -32600；工具执行放独立 task，单条结果上限 20,000 字符），供其它 Agent/编辑器调用
 - **源文件**：`src/mcp/server.rs`；CLI 入口 `src/lib.rs`（`McpCommand::Serve`）
 - **方法**：`initialize`（protocolVersion / `capabilities.tools` / serverInfo）/ `notifications/initialized`（忽略）/ `ping` / `tools/list` / `tools/call`；未知方法返回 `-32601`，坏 JSON 返回 `-32700`
 - **暴露工具（只读白名单，定义在 `EXPOSED_TOOLS`）**：`read_file` / `search_content` / `glob` / `web_search` / `web_fetch` / `get_current_time` / `skill_list` / `kb_list`
@@ -651,12 +651,12 @@ rhermes secret remove <NAME>    # 删除密钥
 | 维度 | 数量 |
 |------|------|
 | 顶层模块 | 14 个目录 + debug.rs / lib.rs / main.rs |
-| 代码规模 | 123 个 `.rs` / 67,042 行（2026-12-30，`wc -l` 口径，见 `docs/codegraph.md`） |
+| 代码规模 | 123 个 `.rs` / 67,784 行（2026-12-30，`wc -l` 口径，见 `docs/codegraph.md`） |
 | 内置工具 | 39 个（另 `run_plugin` 条件注册、`wasm_*`、`mcp__*` 动态） |
 | 搜索引擎 | 5 种（Bing/DuckDuckGo/SearXNG/Serper/百度） |
 | 通信通道 | 5 种（TUI/微信/企微/Telegram/QQ）；QQ 官方 Bot 支持群聊 + C2C + 被动回复；Web 通道已随 v0.8.2 删除 |
 | MCP 传输 | 3 种（stdio/SSE/Direct） |
-| 测试 | `cargo test` 实测 847 个通过（845 lib 单测 + 2 kb_e2e 集成），另 3 个 jev 集成测试默认 `#[ignore]` |
+| 测试 | `cargo test` 实测 861 个通过（859 lib 单测 + 2 kb_e2e 集成），另 3 个 jev 集成测试默认 `#[ignore]` |
 | 危险命令黑名单 | 75 条（48 危险模式 + 27 链式绕过） |
 | 学习模式 | 3 种（explore/scaffold/locked） |
 | 代理模式 | 3 种（all/off/auto） |

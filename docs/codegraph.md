@@ -9,9 +9,9 @@
 | 指标 | 值 |
 |------|-----|
 | 源文件 | 123 |
-| 总行数 | 67,042 |
-| pub fn | 664 |
-| 单元测试 | 851 |
+| 总行数 | 67,784 |
+| pub fn | 665 |
+| 单元测试 | 865 |
 | 核心 trait | Approver · Channel · EventSink · McpResourceSource · Plugin · SearchEngine · Tool · Transport · WeComStreamApi |
 
 > 「单元测试」= `src/` 内 `#[test]` / `#[tokio::test]` 属性的**静态计数**，
@@ -39,7 +39,7 @@ graph TD
     plugin["plugin<br/>4f/0k行"]
     provider["provider<br/>4f/1k行"]
     scheduler["scheduler<br/>1f/0k行"]
-    tools["tools<br/>34f/17k行"]
+    tools["tools<br/>34f/18k行"]
     tui["tui<br/>16f/9k行"]
 
     acp --> agent
@@ -93,12 +93,12 @@ graph TD
 
 | 模块 | 文件 | 行数 | pub fn | 测试 | traits | 依赖 |
 |------|-----:|-----:|-------:|-----:|--------|------|
-| `tools/` | 34 | 17,889 | 107 | 233 | Approver, Tool, SearchEngine | api, core, knowledge, mcp, tui |
+| `tools/` | 34 | 18,316 | 108 | 242 | Approver, Tool, SearchEngine | api, core, knowledge, mcp, tui |
 | `agent/` | 10 | 10,480 | 117 | 133 | EventSink | api, channel, core, knowledge, provider, tools |
 | `tui/` | 16 | 9,918 | 82 | 180 | — | agent, api, channel, core, knowledge, tools |
 | `core/` | 12 | 7,331 | 104 | 118 | — | tui |
 | `channel/` | 12 | 4,760 | 49 | 34 | Channel, WeComStreamApi | agent, api, core |
-| `mcp/` | 9 | 3,230 | 65 | 30 | McpResourceSource | core, tools |
+| `mcp/` | 9 | 3,489 | 65 | 34 | McpResourceSource | core, tools |
 | `knowledge/` | 5 | 2,806 | 42 | 38 | — | — |
 | `acp/` | 4 | 1,795 | 11 | 8 | — | agent, api, core, mcp, tools |
 | `provider/` | 4 | 1,673 | 15 | 18 | Transport | api, core |
@@ -108,7 +108,7 @@ graph TD
 | `init/` | 1 | 930 | 1 | 1 | — | core |
 | `plugin/` | 4 | 768 | 16 | 11 | Plugin | tools |
 | `judge/` | 3 | 724 | 17 | 10 | — | core |
-| `install_ops/` | 1 | 519 | 8 | 9 | — | — |
+| `install_ops/` | 1 | 575 | 8 | 10 | — | — |
 | `debug/` | 1 | 351 | 8 | 6 | — | — |
 | `scheduler/` | 1 | 239 | 2 | 1 | — | agent, channel, core, provider, tools |
 | `main/` | 1 | 4 | 0 | 0 | — | — |
@@ -151,7 +151,7 @@ graph TD
 |------|-----:|-------:|-----:|
 | `core/config.rs` | 2,931 | 10 | 27 |
 | `agent/session.rs` | 2,839 | 23 | 27 |
-| `tools/builtin_tests.rs` | 2,518 | 0 | 87 |
+| `tools/builtin_tests.rs` | 2,578 | 0 | 89 |
 | `core/context.rs` | 2,258 | 29 | 51 |
 | `agent/router.rs` | 2,223 | 11 | 22 |
 | `knowledge/store.rs` | 1,786 | 28 | 19 |
@@ -160,7 +160,7 @@ graph TD
 | `channel/wecom/stream.rs` | 1,367 | 9 | 14 |
 | `tui/commands.rs` | 1,266 | 0 | 0 |
 | `api/mod.rs` | 1,192 | 11 | 11 |
+| `tools/exec.rs` | 1,126 | 4 | 4 |
 | `channel/wechat/mod.rs` | 1,109 | 3 | 8 |
 | `lib.rs` | 1,079 | 3 | 3 |
 | `agent/skill.rs` | 1,051 | 30 | 14 |
-| `tui/theme.rs` | 1,045 | 12 | 21 |
