@@ -1,23 +1,21 @@
 //! 渠道分车道（key → lane）任务管理
 //!
-//! 设计目标（审查 B3/B10）：
+//! 设计目标（审查 B3/B10，S2-R1/M-8 补强）：
 //! - **同 key 串行**：同一会话 key 的消息由同一条 lane 任务按到达顺序处理；
 //! - **异 key 并发**：不同用户/通道互不阻塞；
-//! - **有界队列**：每 lane 的队列有容量上限，满了返回 [`DispatchOutcome::QueueFull`]，
-//!   由调用方决定丢弃/提示（避免无限堆积内存）；
-//! - **空闲回收**：lane 连续 `idle_timeout` 无消息则退出任务并从表中移除，
-//!   下次来消息自动重建；
-//! - **可取消当前回合**：每 lane 一个 `Notify`，`cancel(key)` 会打断正在执行的
-//!   runner future（回合被 drop），队列中的后续消息不受影响。
-//!
-//! runner 是注入的闭包（`Fn(M) -> Future`），所以这里可脱离 Gateway 单独测试。
+//! - **有界队列**：每 lane 的队列有容量上限，满了返回 [`DispatchOutcome::QueueFull`]；
+//! - **空闲回收**：lane 连续 `idle_timeout` 无消息则退出任务并从表中移除；
+//! - **取消当前回合**：每 lane 一个 `watch<bool>` 取消信号，`cancel(key)` 置位；
+//!   runner 收到 [`CancelToken`] 后**自己**决定在哪里打断（例如在 `turn.run()` 外层
+//!   `select!`），lane 不会 drop 整个 runner —— 这样 gateway 的 `finish_turn` 一定
+//!   会执行（会话落库/折叠账本/取消标志都能正常收尾）。
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{mpsc, watch};
 
 /// 派发结果
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,11 +28,30 @@ pub enum DispatchOutcome {
     Recreated,
 }
 
+/// 传给 runner 的取消令牌（每次派发一个新的 receiver）
+pub struct CancelToken {
+    rx: watch::Receiver<bool>,
+}
+
+impl CancelToken {
+    /// 等待「取消」置位（已置位则立即返回）
+    pub async fn cancelled(&mut self) {
+        loop {
+            if *self.rx.borrow_and_update() {
+                return;
+            }
+            if self.rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+}
+
 struct Lane<M> {
     tx: mpsc::Sender<M>,
-    /// 取消当前回合的唤醒句柄（`cancel(key)` 使用；命令入口尚未接入）
-    #[allow(dead_code)]
-    cancel: Arc<Notify>,
+    /// 取消信号：true = 请求取消当前回合；每条消息开始前复位为 false
+    cancel: Arc<watch::Sender<bool>>,
 }
 
 /// key → lane 的任务表
@@ -69,14 +86,13 @@ where
         self.lanes.retain(|_, lane| !lane.tx.is_closed());
     }
 
-    /// 取消某个 key 当前正在执行的回合（不影响队列中的后续消息）
+    /// 取消某个 key 当前正在执行的回合（lane 存在返回 true）
     ///
-    /// 取消机制已就绪（lane 用 `select!` 监听 Notify，打断即 drop 当前回合 future）；
-    /// 尚未绑定 `/cancel` 命令——避免与 `/stop`（知识库学习退出）语义混淆。
-    #[allow(dead_code)]
+    /// 只置位取消信号：真正的打断由 runner 内的 `select!` 完成，
+    /// 因此回合结束的清理（finish_turn）不会被跳过。
     pub fn cancel(&self, key: &str) -> bool {
         if let Some(lane) = self.lanes.get(key) {
-            lane.cancel.notify_waiters();
+            let _ = lane.cancel.send(true);
             return true;
         }
         false
@@ -85,7 +101,7 @@ where
     /// 派发一条消息到 key 对应的 lane；lane 不存在/已关闭时自动重建
     pub fn dispatch<F, Fut>(&mut self, key: &str, msg: M, runner: F) -> DispatchOutcome
     where
-        F: Fn(M) -> Fut + Send + Sync + Clone + 'static,
+        F: Fn(M, CancelToken) -> Fut + Send + Sync + Clone + 'static,
         Fut: Future<Output = ()> + Send,
     {
         self.prune();
@@ -102,7 +118,9 @@ where
             recreated = true;
         }
 
-        let lane = self.lanes.get(key).expect("刚插入");
+        let Some(lane) = self.lanes.get(key) else {
+            return DispatchOutcome::QueueFull;
+        };
         match lane.tx.try_send(msg) {
             Ok(()) => {
                 if recreated {
@@ -128,35 +146,29 @@ where
     /// 建一条 lane 任务：串行消费队列；空闲超时或通道关闭即退出
     fn spawn_lane<F, Fut>(&self, key: String, runner: F) -> Lane<M>
     where
-        F: Fn(M) -> Fut + Send + Sync + Clone + 'static,
+        F: Fn(M, CancelToken) -> Fut + Send + Sync + Clone + 'static,
         Fut: Future<Output = ()> + Send,
     {
         let (tx, mut rx) = mpsc::channel::<M>(self.capacity);
-        let cancel = Arc::new(Notify::new());
+        let (cancel_tx, _cancel_rx) = watch::channel(false);
+        let cancel = Arc::new(cancel_tx);
         let idle_timeout = self.idle_timeout;
         let cancel_for_task = Arc::clone(&cancel);
         let key_for_task = key.clone();
 
         tokio::spawn(async move {
             loop {
-                let received =
-                    tokio::time::timeout(idle_timeout, rx.recv()).await;
+                let received = tokio::time::timeout(idle_timeout, rx.recv()).await;
                 match received {
-                    // 有消息：执行一个回合（可被 cancel 打断）
                     Ok(Some(msg)) => {
-                        tokio::select! {
-                            biased;
-                            _ = cancel_for_task.notified() => {
-                                tracing::warn!(
-                                    "[Gateway] lane {key_for_task} 当前回合已被取消（队列继续）"
-                                );
-                            }
-                            _ = runner(msg) => {}
-                        }
+                        // 每条消息开始前复位取消信号；runner 自己等待 token
+                        let _ = cancel_for_task.send(false);
+                        let token = CancelToken {
+                            rx: cancel_for_task.subscribe(),
+                        };
+                        runner(msg, token).await;
                     }
-                    // 所有发送端已关闭
                     Ok(None) => break,
-                    // 空闲超时：回收该 lane
                     Err(_) => {
                         tracing::debug!(
                             "[Gateway] lane {key_for_task} 空闲 {:?}，回收",
@@ -193,7 +205,7 @@ mod tests {
             let active = Arc::clone(&active);
             let max_active = Arc::clone(&max_active);
             let order = Arc::clone(&order);
-            move |msg: String| {
+            move |msg: String, _cancel: CancelToken| {
                 let active = Arc::clone(&active);
                 let max_active = Arc::clone(&max_active);
                 let order = Arc::clone(&order);
@@ -216,17 +228,15 @@ mod tests {
         assert_eq!(max_active.load(Ordering::SeqCst), 1, "同 key 不应并发");
         assert_eq!(
             order.lock().unwrap().as_slice(),
-            &["one".to_string(), "two".to_string()],
-            "应按到达顺序串行执行"
+            &["one".to_string(), "two".to_string()]
         );
         assert_eq!(hub.lock().await.lane_count(), 1);
     }
 
-    /// 异 key 并发：两条慢消息总耗时接近一条
     #[tokio::test]
     async fn test_different_keys_run_concurrently() {
         let mut hub = LaneHub::<String>::new(8, Duration::from_secs(5));
-        let runner = |_msg: String| async move {
+        let runner = |_msg: String, _cancel: CancelToken| async move {
             tokio::time::sleep(Duration::from_millis(200)).await;
         };
         let started = std::time::Instant::now();
@@ -241,14 +251,13 @@ mod tests {
         assert_eq!(hub.lane_count(), 2);
     }
 
-    /// 空闲回收：空闲超时后 lane 退出，再来消息自动重建
     #[tokio::test]
     async fn test_idle_lane_is_reclaimed() {
         let mut hub = LaneHub::<String>::new(8, Duration::from_millis(80));
         let counter = Arc::new(AtomicUsize::new(0));
         let runner = {
             let counter = Arc::clone(&counter);
-            move |_msg: String| {
+            move |_msg: String, _cancel: CancelToken| {
                 let counter = Arc::clone(&counter);
                 async move {
                     counter.fetch_add(1, Ordering::SeqCst);
@@ -258,17 +267,14 @@ mod tests {
         hub.dispatch("k", "m1".into(), runner.clone());
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(counter.load(Ordering::SeqCst), 1);
-        // 超过 idle_timeout 后，lane 任务应已退出（tx 关闭）
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(hub.lane_count(), 0, "空闲 lane 应被回收");
 
-        // 再来消息：重建并执行
         hub.dispatch("k", "m2".into(), runner.clone());
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(counter.load(Ordering::SeqCst), 2, "重建后仍能执行");
     }
 
-    /// 有界队列：队列满时返回 QueueFull，不阻塞调用方
     #[tokio::test]
     async fn test_queue_full_is_reported() {
         let mut hub = LaneHub::<String>::new(1, Duration::from_secs(5));
@@ -276,10 +282,9 @@ mod tests {
         let gate_rx = Arc::new(tokio::sync::Mutex::new(gate_rx));
         let runner = {
             let gate_rx = Arc::clone(&gate_rx);
-            move |_msg: String| {
+            move |_msg: String, _cancel: CancelToken| {
                 let gate_rx = Arc::clone(&gate_rx);
                 async move {
-                    // 第一条消息卡住，第二条才能把队列塞满
                     let mut rx = gate_rx.lock().await;
                     let _ = rx.recv().await;
                 }
@@ -289,7 +294,6 @@ mod tests {
             hub.dispatch("k", "first".into(), runner.clone()),
             DispatchOutcome::Recreated
         );
-        // 等第一条开始执行（占住 runner）
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(
             hub.dispatch("k", "second".into(), runner.clone()),
@@ -297,30 +301,35 @@ mod tests {
         );
         assert_eq!(
             hub.dispatch("k", "third".into(), runner.clone()),
-            DispatchOutcome::QueueFull,
-            "容量 1 的 lane 在 runner 忙时应报 QueueFull"
+            DispatchOutcome::QueueFull
         );
         gate_tx.send(()).await.ok();
     }
 
-    /// 取消：cancel 会打断当前 runner future，后续消息继续执行
+    /// S2-R1/M-8：取消信号送达 runner；runner 正常结束（不是被 lane drop），
+    /// 因此 runner 里的收尾逻辑一定执行；队列后续消息继续处理。
     #[tokio::test]
-    async fn test_cancel_interrupts_current_turn() {
+    async fn test_cancel_delivered_and_runner_finishes() {
         let mut hub = LaneHub::<String>::new(8, Duration::from_secs(5));
         let finished = Arc::new(AtomicUsize::new(0));
-        let cancelled_flag = Arc::new(AtomicUsize::new(0));
+        let cancelled = Arc::new(AtomicUsize::new(0));
         let runner = {
             let finished = Arc::clone(&finished);
-            let cancelled_flag = Arc::clone(&cancelled_flag);
-            move |msg: String| {
+            let cancelled = Arc::clone(&cancelled);
+            move |msg: String, mut cancel: CancelToken| {
                 let finished = Arc::clone(&finished);
-                let cancelled_flag = Arc::clone(&cancelled_flag);
+                let cancelled = Arc::clone(&cancelled);
                 async move {
                     if msg == "slow" {
-                        // 模拟长回合：被 cancel 时 future 被 drop，不会走到 finished
-                        tokio::time::sleep(Duration::from_secs(10)).await;
-                        cancelled_flag.fetch_add(1, Ordering::SeqCst);
+                        tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => {
+                                cancelled.fetch_add(1, Ordering::SeqCst);
+                            }
+                            _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+                        }
                     }
+                    // 收尾（对应 gateway 的 finish_turn）：取消后也必须执行
                     finished.fetch_add(1, Ordering::SeqCst);
                 }
             }
@@ -328,13 +337,13 @@ mod tests {
         hub.dispatch("k", "slow".into(), runner.clone());
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(hub.cancel("k"), "lane 存在时应能取消");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(finished.load(Ordering::SeqCst), 0, "长回合应被打断");
-        assert_eq!(cancelled_flag.load(Ordering::SeqCst), 0);
-        // 队列后续消息仍可执行
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(cancelled.load(Ordering::SeqCst), 1, "runner 应收到取消");
+        assert_eq!(finished.load(Ordering::SeqCst), 1, "取消后收尾必须执行");
+
         hub.dispatch("k", "fast".into(), runner.clone());
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(finished.load(Ordering::SeqCst), 1);
+        assert_eq!(finished.load(Ordering::SeqCst), 2, "后续消息继续处理");
         assert!(!hub.cancel("missing"), "未知 key 返回 false");
     }
 }

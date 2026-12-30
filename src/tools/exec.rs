@@ -126,14 +126,16 @@ const ORPHAN_POLL_STEP: Duration = Duration::from_millis(25);
 ///   `taskkill /T` 对已死 pid 是空操作，改为**按 ParentProcessId 关系枚举后代逐个杀**。
 ///   Windows 进程退出后 PPID 仍保留原父 pid（不会像 Unix 那样被 init 收养），
 ///   所以从根 pid 出发仍能找回它遗留的后代。
-async fn kill_process_tree(pid: u32) -> bool {
+async fn kill_process_tree(pid: u32, root_alive: bool) -> bool {
     if pid == 0 {
         return false;
     }
     #[cfg(target_os = "windows")]
     {
-        // 根还活着：`/T` 一次带走整棵树，不必再枚举（枚举要起 PowerShell，几百毫秒）
-        if windows_taskkill(&["/PID", &pid.to_string(), "/T", "/F"]).await {
+        // 根还活着：`/T` 一次带走整棵树，不必再枚举（枚举要起 PowerShell，几百毫秒）。
+        // 根已退出（孤儿管道）时**跳过**按旧 pid 的 `/T`：PID 可能已被系统复用，
+        // 那样会误杀无关进程树；只按 PPID 关系枚举它遗留的后代。
+        if root_alive && windows_taskkill(&["/PID", &pid.to_string(), "/T", "/F"]).await {
             return true;
         }
         // 根已退出（孤儿管道）：按 PPID 关系枚举后代逐个杀
@@ -328,12 +330,12 @@ async fn run_one_shot(
     let status = match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await {
         Ok(Ok(status)) => status,
         Ok(Err(e)) => {
-            kill_process_tree(pid).await;
+            kill_process_tree(pid, true).await;
             return Err(ToolError::ExecutionFailed(format!("命令执行失败: {e}")));
         }
         Err(_) => {
-            // 超时：杀整棵树（含孙进程），文案保持兼容
-            kill_process_tree(pid).await;
+            // 超时：根仍活着，杀整棵树（含孙进程），文案保持兼容
+            kill_process_tree(pid, true).await;
             let _ = child.kill().await;
             return Err(ToolError::ExecutionFailed(format!(
                 "命令超时（{timeout_secs}s），子进程已终止"
@@ -378,7 +380,8 @@ async fn run_one_shot(
                 if let Some(handle) = err_reader.take() {
                     handle.abort();
                 }
-                orphans_cleanup_ok = kill_process_tree(pid).await;
+                // 直接子进程已退出：跳过已死 pid 的 `/T`，只枚举后代
+                orphans_cleanup_ok = kill_process_tree(pid, false).await;
                 orphans_killed = true;
                 break;
             }
@@ -1091,7 +1094,7 @@ mod s2_tests {
                 descendants.contains(&child_pid),
                 "应能从父进程找回子进程 {child_pid}: {descendants:?}"
             );
-            let killed = kill_process_tree(child_pid).await;
+            let killed = kill_process_tree(child_pid, true).await;
             assert!(killed, "应能杀掉 helper 进程");
         });
     }

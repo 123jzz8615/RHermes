@@ -111,22 +111,32 @@ impl ShellSession {
                     .map_err(|e| ShellFailure::Io(format!("写入 shell 失败: {e}")))?;
             }
 
-            // 2>&1 合并 stderr（顺序保留）；命令在子 shell 组里执行并把 stdin
-            // 重定向到 null——`more`/`sort`/`git commit` 这类读 stdin 的命令立即 EOF，
-            // 不会把 sentinel 吞掉。先补一个空行，避免上一条没换行时 sentinel 粘行尾。
-            // 注意：不能把命令包进 `( … ) < nul` —— cmd 会把重定向块当独立上下文执行，
-            // 块里的 `cd` 不会留在本会话（会破坏「同会话 cd 持续」语义）。
-            // 直接给命令行追加 `< nul`：单条命令/命令链的最后一条都立即得到 EOF。
+            // stdin 处理（N1/N2）：
+            // - 命令自身含 `<` 重定向 → 不再追加 nul（否则覆盖用户的 `sort < y.txt`）；
+            // - 命令含 `|` / `&` 链式结构 → 包一层，让 nul 只作用于**外层**（否则只重定向
+            //   最后一段，读 stdin 的前一段仍会吞掉 sentinel）；
+            // - 普通单条命令 → 直接追加 nul（`more`/`sort`/`git commit` 立即 EOF）。
+            // 取舍：Windows 上包一层会进入子上下文，链式命令里的 `cd` 不留在本会话；
+            // 单条 `cd /d X`（无 `|`/`&`/`<`）仍走直接追加，持久语义不变。
             #[cfg(target_os = "windows")]
-            let script = format!(
-                "{command} < nul 2>&1\r\necho.\r\necho {}!ERRORLEVEL!\r\n",
-                self.nonce
-            );
+            let script = {
+                let body = match stdin_policy(command) {
+                    StdinPolicy::LeaveAlone => format!("{command} 2>&1"),
+                    StdinPolicy::Append => format!("{command} < nul 2>&1"),
+                    StdinPolicy::Wrap => format!("( {command} ) < nul 2>&1"),
+                };
+                format!("{body}\r\necho.\r\necho {}!ERRORLEVEL!\r\n", self.nonce)
+            };
             #[cfg(not(target_os = "windows"))]
-            let script = format!(
-                "{command} < /dev/null 2>&1\necho\necho {}$?\n",
-                self.nonce
-            );
+            let script = {
+                let body = match stdin_policy(command) {
+                    StdinPolicy::LeaveAlone => format!("{command} 2>&1"),
+                    StdinPolicy::Append => format!("{command} < /dev/null 2>&1"),
+                    // sh 的 `{ …; }` 不建子 shell：cd 仍会留在本会话
+                    StdinPolicy::Wrap => format!("{{ {command}; }} < /dev/null 2>&1"),
+                };
+                format!("{body}\necho\necho {}$?\n", self.nonce)
+            };
 
             self.stdin
                 .write_all(script.as_bytes())
@@ -176,6 +186,27 @@ impl ShellSession {
             Ok(Err(e)) => Err(e),
             Err(_) => Err(ShellFailure::Timeout),
         }
+    }
+}
+
+/// 追加 stdin 重定向的策略（N1/N2）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StdinPolicy {
+    /// 命令自己带 `<` 重定向：不要碰它的 stdin
+    LeaveAlone,
+    /// 单条命令：直接追加 `< nul` / `< /dev/null`
+    Append,
+    /// 含 `|` / `&` 链式结构：包一层再重定向，避免只作用于最后一段
+    Wrap,
+}
+
+fn stdin_policy(command: &str) -> StdinPolicy {
+    if command.contains('<') {
+        StdinPolicy::LeaveAlone
+    } else if command.contains('|') || command.contains('&') {
+        StdinPolicy::Wrap
+    } else {
+        StdinPolicy::Append
     }
 }
 
@@ -319,5 +350,34 @@ mod s2_tests {
             parse_sentinel(format!("{nonce} abc").as_bytes(), nonce),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod n_tests {
+    use super::*;
+
+    /// N1：用户自带 `<` 重定向时不再追加 nul
+    #[test]
+    fn test_stdin_policy_leave_user_redirect_alone() {
+        assert_eq!(stdin_policy("sort < src.txt"), StdinPolicy::LeaveAlone);
+        assert_eq!(
+            stdin_policy("python x.py < data.json"),
+            StdinPolicy::LeaveAlone
+        );
+        assert_eq!(
+            stdin_policy("sort < a.txt & echo x"),
+            StdinPolicy::LeaveAlone
+        );
+    }
+
+    /// N2：链式结构包一层；普通命令直接追加
+    #[test]
+    fn test_stdin_policy_wraps_chains_only() {
+        assert_eq!(stdin_policy("sort & echo tail"), StdinPolicy::Wrap);
+        assert_eq!(stdin_policy("sort | findstr x"), StdinPolicy::Wrap);
+        assert_eq!(stdin_policy("a && b"), StdinPolicy::Wrap);
+        assert_eq!(stdin_policy("echo hi"), StdinPolicy::Append);
+        assert_eq!(stdin_policy(r"cd /d C:\Windows"), StdinPolicy::Append);
     }
 }

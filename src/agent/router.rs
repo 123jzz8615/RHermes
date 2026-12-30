@@ -29,12 +29,19 @@ pub struct RouterTurn {
     key: String,
     session: AgentSession,
     inbound: InboundMessage,
+    /// 回合是否被用户取消（取消后仍走 finish_turn 收尾，只影响记账/日志）
+    cancelled: bool,
 }
 
 impl RouterTurn {
     /// 执行本回合（LLM 循环 + 工具）。慢段：可能几十秒到几分钟，不持有 SessionRouter。
     pub async fn run(&mut self) {
         self.session.handle_message(&self.inbound.content).await;
+    }
+
+    /// 标记本回合被取消（由调用方在取消分支调用，随后仍应调用 finish_turn）
+    pub fn mark_cancelled(&mut self) {
+        self.cancelled = true;
     }
 }
 
@@ -529,6 +536,7 @@ impl SessionRouter {
             key,
             session,
             inbound,
+            cancelled: false,
         })
     }
 
@@ -538,7 +546,11 @@ impl SessionRouter {
             key,
             session,
             inbound,
+            cancelled,
         } = turn;
+        if cancelled {
+            tracing::info!("[Router] 回合被用户取消，仍执行收尾（key={key}）");
+        }
 
         // 渠道会话消息落盘（session_messages 表）：此前只有 TUI 存。
         // TUI 自己有保存路径（用 TUI 的 session_id），这里只为非 tui 渠道写（session key 作 id）。

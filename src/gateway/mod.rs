@@ -39,6 +39,20 @@ const GATEWAY_LANE_CAPACITY: usize = 32;
 /// lane 空闲多久后回收（重新来消息会自动重建）
 const GATEWAY_LANE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
+/// 队列已满时给渠道用户回一条提示（避免消息静默消失）
+async fn notify_queue_full(mgr: &ChannelManager, channel: &str, chat_id: &str) {
+    if let Some(ch) = mgr.get(channel) {
+        if let Err(e) = ch
+            .send_message(chat_id, "⏳ 消息排队已满，请稍后再发（本次消息未处理）")
+            .await
+        {
+            tracing::warn!("[Gateway] 队列满提示发送失败: {e}");
+        }
+    } else {
+        tracing::warn!("[Gateway] 队列满：找不到通道 {channel}");
+    }
+}
+
 /// 按字符（不是字节）截断，避免中文/emoji 落在多字节边界导致 panic
 pub(crate) fn truncate_chars(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
@@ -64,13 +78,14 @@ fn process_running(pid: &str) -> bool {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        std::process::Command::new("kill")
-            .args(["-0", pid])
+        // `ps -p` 只看进程是否存在：不像 `kill -0` 那样把 EPERM（无权限发信号）
+        // 误判成「进程不存在」。输出非空即视为存活。
+        std::process::Command::new("ps")
+            .args(["-p", pid, "-o", "pid="])
             .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
+            .output()
+            .map(|o| o.status.success() && !o.stdout.is_empty())
             .unwrap_or(false)
     }
 }
@@ -426,20 +441,54 @@ async fn gateway_start(config_path: &Path) -> Result<(), String> {
                 truncate_chars(&inbound.content, 80)
             );
             let key = format!("{}:{}", inbound.channel, inbound.chat_id);
-            let router_for_lane = Arc::clone(&router);
-            let outcome = lanes.dispatch(&key, inbound, move |inbound| {
-                let router = Arc::clone(&router_for_lane);
-                async move {
-                    let turn = { router.lock().await.checkout_turn(inbound).await };
-                    if let Some(mut turn) = turn {
-                        turn.run().await;
-                        router.lock().await.finish_turn(turn).await;
-                    }
+
+            // /cancel：只取消自己这个 key 的当前回合（与 /stop 的知识库语义无关）。
+            // 必须是整条消息正好等于 /cancel，避免误伤正文里提到这个词。
+            if inbound.content.trim() == "/cancel" {
+                let cancelled = lanes.cancel(&key);
+                let notice = if cancelled {
+                    "🛑 已取消当前回合（队列中的后续消息会继续处理）"
+                } else {
+                    "ℹ 当前没有正在执行的回合"
+                };
+                if let Some(ch) = channel_mgr_arc.get(&inbound.channel) {
+                    let _ = ch.send_message(&inbound.chat_id, notice).await;
+                } else {
+                    tracing::warn!("[Gateway] /cancel：找不到通道 {}", inbound.channel);
                 }
-            });
+                continue;
+            }
+
+            let channel_name = inbound.channel.clone();
+            let chat_id = inbound.chat_id.clone();
+            let router_for_lane = Arc::clone(&router);
+            let outcome = lanes.dispatch(
+                &key,
+                inbound,
+                move |inbound, mut cancel: lanes::CancelToken| {
+                    let router = Arc::clone(&router_for_lane);
+                    async move {
+                        let turn = { router.lock().await.checkout_turn(inbound).await };
+                        if let Some(mut turn) = turn {
+                            tokio::select! {
+                                biased;
+                                _ = cancel.cancelled() => {
+                                    turn.mark_cancelled();
+                                }
+                                _ = turn.run() => {}
+                            }
+                            // 无论是否取消，都必须收尾（落库/折叠账本/签退）
+                            router.lock().await.finish_turn(turn).await;
+                        }
+                    }
+                },
+            );
             match outcome {
                 lanes::DispatchOutcome::QueueFull => {
-                    tracing::warn!("[Gateway] lane {key} 队列已满（容量 {GATEWAY_LANE_CAPACITY}），消息已丢弃");
+                    tracing::warn!(
+                        "[Gateway] lane {key} 队列已满（容量 {GATEWAY_LANE_CAPACITY}），消息已丢弃"
+                    );
+                    notify_queue_full(&channel_mgr_arc, &channel_name, &chat_id).await;
                 }
                 lanes::DispatchOutcome::Recreated => {
                     tracing::debug!("[Gateway] lane {key} 已重建");
@@ -726,7 +775,54 @@ mod s2_tests {
         assert_eq!(truncate_chars(&emoji, 5).chars().count(), 8);
     }
 
-    /// B1：跨平台进程探测（POSIX 走 kill -0，Windows 走 tasklist）
+    /// M-7：队列满时通过通道给用户回提示（消息不静默消失）
+    #[tokio::test]
+    async fn test_queue_full_notice_is_sent() {
+        use crate::channel::{Channel, ChannelError, InboundMessage};
+        use std::sync::Arc;
+        use std::sync::Mutex as StdMutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::{broadcast, mpsc};
+
+        struct Recorder {
+            sent: StdMutex<Vec<String>>,
+            calls: AtomicUsize,
+        }
+        #[async_trait::async_trait]
+        impl Channel for Recorder {
+            fn start(
+                self: Arc<Self>,
+                _tx: mpsc::UnboundedSender<InboundMessage>,
+                _rx: broadcast::Receiver<()>,
+            ) -> tokio::task::JoinHandle<()> {
+                tokio::spawn(async {})
+            }
+            async fn send_message(&self, _chat: &str, text: &str) -> Result<(), ChannelError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.sent.lock().unwrap().push(text.to_string());
+                Ok(())
+            }
+            fn name(&self) -> &'static str {
+                "rec"
+            }
+        }
+
+        let rec = Arc::new(Recorder {
+            sent: StdMutex::new(Vec::new()),
+            calls: AtomicUsize::new(0),
+        });
+        let mut mgr = ChannelManager::new();
+        mgr.register(Arc::clone(&rec) as Arc<dyn Channel>);
+        notify_queue_full(&mgr, "rec", "chat-1").await;
+        assert_eq!(rec.calls.load(Ordering::SeqCst), 1);
+        let sent = rec.sent.lock().unwrap();
+        assert!(sent[0].contains("排队已满"), "{sent:?}");
+
+        // 未知通道：不 panic，只 warn
+        notify_queue_full(&mgr, "nope", "chat-1").await;
+    }
+
+    /// B1：跨平台进程探测（POSIX 走 ps，Windows 走 tasklist）
     #[test]
     fn test_process_running_detects_self_and_missing() {
         let me = std::process::id().to_string();

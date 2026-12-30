@@ -493,7 +493,9 @@ fn exec_command(cfg: &HostAccessConfig, cmd: &str) -> Result<String, String> {
         ));
     }
 
-    let status = status.expect("非超时必有状态");
+    let Some(status) = status else {
+        return Err("内部错误：未能取得子进程状态".into());
+    };
     Ok(serde_json::json!({
         "success": status.success(),
         "exit_code": status.code().unwrap_or(-1),

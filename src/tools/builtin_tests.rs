@@ -2415,19 +2415,36 @@ async fn test_persistent_shell_stdin_reading_command_does_not_hang() {
 /// 1：孤儿管道场景下，残留的孙进程真的被杀掉（进程表检查，不只看耗时）
 ///
 /// 用「复制成唯一名字的 ping.exe」当孙进程，避免与并行跑的其他孤儿测试混淆。
+/// `start /B` 不接受带空格的未加引号路径、而加引号又会被当成窗口标题（部分系统会挂），
+/// 所以本测试优先选一个**无空格**的临时目录；找不到就跳过并说明（CI 的 TEMP 无空格）。
 #[cfg(target_os = "windows")]
 #[tokio::test]
 async fn test_orphan_grandchild_is_actually_killed() {
-    let base = tempfile::tempdir().expect("临时目录");
+    let no_space_parent = std::env::temp_dir();
+    let no_space_parent = if no_space_parent.to_string_lossy().contains(' ') {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    } else {
+        Some(no_space_parent)
+    };
+    let Some(parent) = no_space_parent.filter(|p| !p.to_string_lossy().contains(' ')) else {
+        eprintln!("跳过：没有无空格的临时目录，cmd 的 start /B 无法可靠引用带空格路径");
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("rhermes-orphan-")
+        .tempdir_in(&parent)
+        .expect("在无空格目录建临时目录");
     let unique_name = format!("rhermes_probe_{}.exe", std::process::id());
-    let probe = base.path().join(&unique_name);
+    let probe = dir.path().join(&unique_name);
     std::fs::copy(r"C:\Windows\System32\PING.EXE", &probe).expect("复制 ping.exe 失败");
 
     let tool = RunCommand::new(None);
     // 根 cmd 立即退出；探针进程作为孙进程占着 stdout 约 5s
     let command = format!("start /B {} -n 6 127.0.0.1", probe.display());
     let out = with_test_workspace(
-        base.path(),
+        dir.path(),
         tool.execute(serde_json::json!({ "command": command, "timeout": 10 })),
     )
     .await
@@ -2575,4 +2592,77 @@ async fn test_large_streaming_output_not_misreported_as_orphan() {
         &out[..out.len().min(300)]
     );
     assert!(out.contains("line_4000"), "输出应完整保留尾部");
+}
+
+// ---------------------------------------------------------------------------
+// 审查补充 · N1/N2（persistent shell stdin）
+// ---------------------------------------------------------------------------
+
+/// N1：用户自带 `<` 重定向不被 nul 覆盖
+#[tokio::test]
+async fn test_persistent_shell_respects_user_stdin_redirect() {
+    let _serial = PERSIST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::tools::persistent_shell::reset_persistent_shell().await;
+    let base = tempfile::tempdir().expect("临时目录");
+    std::fs::write(base.path().join("src.txt"), "b\na\n").unwrap();
+    let tool = RunCommand::new(None).with_persistent(true);
+
+    let out = with_test_workspace(
+        base.path(),
+        tool.execute(serde_json::json!({ "command": "sort < src.txt" })),
+    )
+    .await
+    .expect("sort < src.txt 应成功");
+    assert!(out.contains('a') && out.contains('b'), "应读到文件内容: {out}");
+    // 排序结果 a 在 b 之前
+    let a = out.find('a').unwrap_or(usize::MAX);
+    let b = out.rfind('b').unwrap_or(0);
+    assert!(a < b, "应是排序后的内容: {out}");
+
+    crate::tools::persistent_shell::reset_persistent_shell().await;
+}
+
+/// N2：链式结构下 nul 只作用于外层，读 stdin 的命令不再吞 sentinel/挂死
+#[tokio::test]
+async fn test_persistent_shell_chained_stdin_does_not_hang() {
+    let _serial = PERSIST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::tools::persistent_shell::reset_persistent_shell().await;
+    let base = tempfile::tempdir().expect("临时目录");
+    let tool = RunCommand::new(None).with_persistent(true);
+
+    let started = std::time::Instant::now();
+    let chained = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        with_test_workspace(
+            base.path(),
+            tool.execute(serde_json::json!({ "command": "sort & echo tail" })),
+        ),
+    )
+    .await
+    .expect("链式命令不应挂死")
+    .expect("链式命令应成功");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "应在 5s 内返回（实际 {:?}）",
+        started.elapsed()
+    );
+    assert!(chained.contains("tail"), "echo tail 应执行: {chained}");
+
+    #[cfg(windows)]
+    let piped = "sort | findstr x";
+    #[cfg(not(windows))]
+    let piped = "sort | cat";
+    let piped_out = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        with_test_workspace(
+            base.path(),
+            tool.execute(serde_json::json!({ "command": piped })),
+        ),
+    )
+    .await
+    .expect("管道命令不应挂死")
+    .expect("管道命令应成功");
+    let _ = piped_out;
+
+    crate::tools::persistent_shell::reset_persistent_shell().await;
 }
