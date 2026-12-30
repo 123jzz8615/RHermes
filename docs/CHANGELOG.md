@@ -43,6 +43,17 @@
 - **已知限制**：docx 公式（OMML）暂不支持——docx-rs 0.4.20 无数学模型，为避免新增依赖，本次不实现。
 
 ### 修复
+- **审查 B · S2 十项（2026-12-30）**：
+  1. **gateway stop/start 跨平台**：新增 `process_running()`（Windows `tasklist` / POSIX `kill -0`）与 `terminate_process()`（Windows `taskkill /F` / POSIX `kill -TERM`），替换三处裸 `taskkill`/`tasklist`；Linux/macOS 上 `gateway stop` 与重复启动检测不再 NotFound/静默失效。
+  2. **通道状态错误截断按字符**：`truncate_chars()` 替代 `&e[..40]` 字节切片，中文错误串不再可能 panic。
+  3. **渠道分车道重构**（`src/gateway/lanes.rs`）：同 key 串行/异 key 并发；队列**有界**（容量 32，满则丢弃 + warn）；lane 空闲 10 分钟自动回收；每 lane 提供 `cancel(key)` 打断当前回合（尚未绑定命令）。带 5 项单测（串行、并发、空闲回收、队列满、取消）。
+  4. **ACP 并发 prompt 不再丢旧 worker**：覆盖前 `replace_worker()` 先 abort 旧句柄，`session/cancel` 能取消上一轮（单测断言旧任务被 cancelled）。
+  5. **scheduler 记忆/技能接通**：触发任务时把 `shared.memory` / `shared.skill_engine` 传入 `AgentSession::new`（此前写死 None，定时任务永远没有记忆与技能）。
+  6. **Wasm `host_exec` 安全与超时**：走 `check_command_security()`（危险模式/命令链/受保护文件），`allow_exec=false` 直接拒绝；用 `exec_timeout_secs` 做真实超时（轮询 + kill，读线程不阻塞）；新增 4 项单测（含超时 1s 内返回）。
+  7. **Provider 日志不泄露 key**：主 Transport 日志改打 `api_key_len` + 8 位不可逆指纹，不再打印首尾 4 位（也消除 `[..4]` 切片 panic 风险）。
+  8. **微信 bot token 权限**：写入后 Unix 上 `set_permissions(0o600)`，与 secrets.rs 一致。
+  9. **`tool_bootstrap` 平台闸门**：非 Windows 直接返回「仅支持 Windows，已跳过」并 warn，不再每次启动报「启动安装进程失败」。
+  10. **gateway 测试覆盖**：lanes 5 项 + `truncate_chars`/进程探测 2 项 单测。
 - **审查 A · S2 十项（2026-12-30）**：
   1. **Windows 孤儿管道树杀真的生效**：根已退出时 `taskkill /T` 是空操作；改为按 `ParentProcessId` 关系枚举后代（PowerShell 读进程表，Windows 不重置 PPID）逐个 `taskkill /F`。返回文案区分「已强制结束」与「未能结束残留进程」，不再谎报。测试用唯一命名的 `ping.exe` 探针 + `tasklist` 断言进程真的没了。
   2. **内置快路径 `cat` 尊重 `cwd`**：相对路径以 `cwd` 参数为基准解析（仍走工作区/数据目录边界校验），与 shell 语义一致。

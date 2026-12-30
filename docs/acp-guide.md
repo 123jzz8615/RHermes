@@ -507,6 +507,11 @@ VS Code 本体不内置 ACP，用 **ACP Client** 扩展（`formulahendry.acp-cli
 
 ## 8. 已知限制
 
+- **同会话并发 prompt**：新 `session/prompt` 到来时会先 abort 上一轮的 worker（`replace_worker`），
+  不再出现「旧回合 detach 后无法取消」；但两轮共用同一个 `AgentSession`（整轮独占锁），
+  并发 prompt 仍会排队/打断，语义上建议客户端一会话同时只发一轮。
+
+
 - **无 ACP 鉴权**：未实现 `authenticate`，凭证只在启动时从 `.env` 读，运行中无法通过 IDE 补 key。
 - **MCP 仅 stdio**：`http` / `sse` 传输的 `mcpServers` 会被告警跳过，需要时在 `config.toml` 里配进程级 MCP。
 - **折叠事件依赖客户端能力**：客户端不声明 `session.compaction` 时，折叠照常发生但界面上看不到提示。

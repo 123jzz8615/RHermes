@@ -8,10 +8,10 @@
 
 | 指标 | 值 |
 |------|-----|
-| 源文件 | 122 |
-| 总行数 | 66,394 |
-| pub fn | 660 |
-| 单元测试 | 838 |
+| 源文件 | 123 |
+| 总行数 | 67,042 |
+| pub fn | 664 |
+| 单元测试 | 851 |
 | 核心 trait | Approver · Channel · EventSink · McpResourceSource · Plugin · SearchEngine · Tool · Transport · WeComStreamApi |
 
 > 「单元测试」= `src/` 内 `#[test]` / `#[tokio::test]` 属性的**静态计数**，
@@ -28,7 +28,7 @@ graph TD
     channel["channel<br/>12f/4k行"]
     core["core<br/>12f/7k行"]
     debug["debug<br/>1f/0k行"]
-    gateway["gateway<br/>2f/0k行"]
+    gateway["gateway<br/>3f/1k行"]
     init["init<br/>1f/0k行"]
     install_ops["install_ops<br/>1f/0k行"]
     judge["judge<br/>3f/0k行"]
@@ -93,24 +93,24 @@ graph TD
 
 | 模块 | 文件 | 行数 | pub fn | 测试 | traits | 依赖 |
 |------|-----:|-----:|-------:|-----:|--------|------|
-| `tools/` | 34 | 17,725 | 107 | 229 | Approver, Tool, SearchEngine | api, core, knowledge, mcp, tui |
+| `tools/` | 34 | 17,889 | 107 | 233 | Approver, Tool, SearchEngine | api, core, knowledge, mcp, tui |
 | `agent/` | 10 | 10,480 | 117 | 133 | EventSink | api, channel, core, knowledge, provider, tools |
 | `tui/` | 16 | 9,918 | 82 | 180 | — | agent, api, channel, core, knowledge, tools |
-| `core/` | 12 | 7,305 | 104 | 117 | — | tui |
-| `channel/` | 12 | 4,750 | 49 | 34 | Channel, WeComStreamApi | agent, api, core |
+| `core/` | 12 | 7,331 | 104 | 118 | — | tui |
+| `channel/` | 12 | 4,760 | 49 | 34 | Channel, WeComStreamApi | agent, api, core |
 | `mcp/` | 9 | 3,230 | 65 | 30 | McpResourceSource | core, tools |
 | `knowledge/` | 5 | 2,806 | 42 | 38 | — | — |
-| `acp/` | 4 | 1,752 | 11 | 7 | — | agent, api, core, mcp, tools |
-| `provider/` | 4 | 1,671 | 15 | 18 | Transport | api, core |
+| `acp/` | 4 | 1,795 | 11 | 8 | — | agent, api, core, mcp, tools |
+| `provider/` | 4 | 1,673 | 15 | 18 | Transport | api, core |
+| `gateway/` | 3 | 1,354 | 6 | 7 | — | channel, core |
 | `api/` | 1 | 1,192 | 11 | 11 | — | core, provider |
 | `lib/` | 1 | 1,079 | 3 | 3 | — | channel, core, tui |
-| `gateway/` | 2 | 953 | 2 | 0 | — | channel, core |
 | `init/` | 1 | 930 | 1 | 1 | — | core |
 | `plugin/` | 4 | 768 | 16 | 11 | Plugin | tools |
 | `judge/` | 3 | 724 | 17 | 10 | — | core |
 | `install_ops/` | 1 | 519 | 8 | 9 | — | — |
 | `debug/` | 1 | 351 | 8 | 6 | — | — |
-| `scheduler/` | 1 | 237 | 2 | 1 | — | agent, channel, core, provider, tools |
+| `scheduler/` | 1 | 239 | 2 | 1 | — | agent, channel, core, provider, tools |
 | `main/` | 1 | 4 | 0 | 0 | — | — |
 
 ## 核心 trait 索引
@@ -136,6 +136,7 @@ graph TD
 - **knowledge/**: `NodeIn`, `EdgeIn`, `NodeRow`, `EdgeRow`, `GraphSnapshot`, `NextNode`, `KbStats`, `KbExport`, `TopicOut`, `GraphOut` (+7)
 - **acp/**: `SessionMcp`, `PermissionGate`, `FsReadProxy`, `FsWriteProxy`, `TermProxy`, `ClientCaps`, `AcpSink`
 - **provider/**: `ProviderPool`, `DeepSeekTransport`
+- **gateway/**: `DispatchOutcome`, `LaneHub`
 - **api/**: `ChatRequest`, `ToolDef`, `ToolFunction`, `ChatResponse`, `Choice`, `ResponseMessage`, `ResponseToolCall`, `ResponseToolFunction`, `Usage`, `StreamEvent` (+7)
 - **lib/**: `LogMode`, `Cli`, `CommonCommands`, `SecretCommand`, `ConfigCommand`, `McpCommand`, `GatewayCommand`, `GatewayChannelCommand`, `DebugCommand`
 - **plugin/**: `ExtismPlugin`, `PluginRouter`, `SkillMdPlugin`, `PluginDescriptor`, `PluginSource`, `PluginOutput`, `PluginError`, `PluginEntry`, `RegistryToml`, `WasmSandboxConfig`
@@ -159,7 +160,7 @@ graph TD
 | `channel/wecom/stream.rs` | 1,367 | 9 | 14 |
 | `tui/commands.rs` | 1,266 | 0 | 0 |
 | `api/mod.rs` | 1,192 | 11 | 11 |
-| `channel/wechat/mod.rs` | 1,099 | 3 | 8 |
+| `channel/wechat/mod.rs` | 1,109 | 3 | 8 |
 | `lib.rs` | 1,079 | 3 | 3 |
 | `agent/skill.rs` | 1,051 | 30 | 14 |
 | `tui/theme.rs` | 1,045 | 12 | 21 |

@@ -2,10 +2,10 @@
   "version": "0.8.7",
   "generated": "2026-12-30",
   "totals": {
-    "files": 122,
-    "lines": 66394,
-    "pub_fns": 660,
-    "tests": 838,
+    "files": 123,
+    "lines": 67042,
+    "pub_fns": 664,
+    "tests": 851,
     "traits": [
       "Approver",
       "Channel",
@@ -21,9 +21,9 @@
   "modules": {
     "acp": {
       "files": 4,
-      "lines": 1752,
+      "lines": 1795,
       "pub_fns": 11,
-      "tests": 7,
+      "tests": 8,
       "traits": [],
       "deps": [
         "agent",
@@ -63,7 +63,7 @@
     },
     "channel": {
       "files": 12,
-      "lines": 4750,
+      "lines": 4760,
       "pub_fns": 49,
       "tests": 34,
       "traits": [
@@ -78,9 +78,9 @@
     },
     "core": {
       "files": 12,
-      "lines": 7305,
+      "lines": 7331,
       "pub_fns": 104,
-      "tests": 117,
+      "tests": 118,
       "traits": [],
       "deps": [
         "tui"
@@ -95,10 +95,10 @@
       "deps": []
     },
     "gateway": {
-      "files": 2,
-      "lines": 953,
-      "pub_fns": 2,
-      "tests": 0,
+      "files": 3,
+      "lines": 1354,
+      "pub_fns": 6,
+      "tests": 7,
       "traits": [],
       "deps": [
         "channel",
@@ -188,7 +188,7 @@
     },
     "provider": {
       "files": 4,
-      "lines": 1671,
+      "lines": 1673,
       "pub_fns": 15,
       "tests": 18,
       "traits": [
@@ -201,7 +201,7 @@
     },
     "scheduler": {
       "files": 1,
-      "lines": 237,
+      "lines": 239,
       "pub_fns": 2,
       "tests": 1,
       "traits": [],
@@ -215,9 +215,9 @@
     },
     "tools": {
       "files": 34,
-      "lines": 17725,
+      "lines": 17889,
       "pub_fns": 107,
-      "tests": 229,
+      "tests": 233,
       "traits": [
         "Approver",
         "Tool",
@@ -264,7 +264,7 @@
       "tests": 0
     },
     "acp/mod.rs": {
-      "lines": 860,
+      "lines": 903,
       "deps": [
         "agent",
         "tools"
@@ -277,7 +277,7 @@
       "pub_fns": 1,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 4
+      "tests": 5
     },
     "acp/proxy.rs": {
       "lines": 441,
@@ -658,7 +658,7 @@
       "tests": 0
     },
     "channel/wechat/mod.rs": {
-      "lines": 1099,
+      "lines": 1109,
       "deps": [
         "channel",
         "core"
@@ -884,7 +884,7 @@
       "tests": 3
     },
     "core/tool_bootstrap.rs": {
-      "lines": 287,
+      "lines": 313,
       "deps": [],
       "mods": [],
       "pub_fns": 3,
@@ -892,7 +892,7 @@
         "BootstrapTool"
       ],
       "pub_traits": [],
-      "tests": 5
+      "tests": 6
     },
     "debug.rs": {
       "lines": 351,
@@ -908,19 +908,32 @@
       "pub_traits": [],
       "tests": 6
     },
+    "gateway/lanes.rs": {
+      "lines": 340,
+      "deps": [],
+      "mods": [],
+      "pub_fns": 4,
+      "pub_structs": [
+        "DispatchOutcome",
+        "LaneHub"
+      ],
+      "pub_traits": [],
+      "tests": 5
+    },
     "gateway/mod.rs": {
-      "lines": 677,
+      "lines": 738,
       "deps": [
         "channel",
         "core"
       ],
       "mods": [
+        "lanes",
         "setup"
       ],
       "pub_fns": 1,
       "pub_structs": [],
       "pub_traits": [],
-      "tests": 0
+      "tests": 2
     },
     "gateway/setup.rs": {
       "lines": 276,
@@ -1310,7 +1323,7 @@
       "tests": 5
     },
     "provider/factory.rs": {
-      "lines": 306,
+      "lines": 308,
       "deps": [
         "core",
         "provider"
@@ -1365,7 +1378,7 @@
       "tests": 3
     },
     "scheduler/mod.rs": {
-      "lines": 237,
+      "lines": 239,
       "deps": [
         "agent",
         "channel",
@@ -1831,7 +1844,7 @@
       "tests": 0
     },
     "tools/wasm_host_functions.rs": {
-      "lines": 481,
+      "lines": 645,
       "deps": [
         "core"
       ],
@@ -1841,7 +1854,7 @@
         "HostAccessConfig"
       ],
       "pub_traits": [],
-      "tests": 7
+      "tests": 11
     },
     "tools/wasm_plugin.rs": {
       "lines": 273,
