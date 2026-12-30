@@ -20,6 +20,8 @@ pub struct ChannelManager {
     inbound_rx: mpsc::UnboundedReceiver<InboundMessage>,
     /// 关闭广播信号
     shutdown_tx: broadcast::Sender<()>,
+    /// 每个 channel 的后台任务句柄（名字 + JoinHandle），便于 shutdown 时 join
+    tasks: Vec<(String, tokio::task::JoinHandle<()>)>,
 }
 
 impl ChannelManager {
@@ -32,6 +34,7 @@ impl ChannelManager {
             inbound_tx,
             inbound_rx,
             shutdown_tx,
+            tasks: Vec::new(),
         }
     }
 
@@ -44,7 +47,7 @@ impl ChannelManager {
     ///
     /// 每个 Channel 在自己的 tokio task 中运行，
     /// 通过共享的 inbound_tx 向 Agent 投递消息。
-    pub fn start_all(&self) {
+    pub fn start_all(&mut self) {
         let inbound_tx = self.inbound_tx.clone();
         let shutdown_tx = self.shutdown_tx.clone();
         for ch in &self.channels {
@@ -52,12 +55,16 @@ impl ChannelManager {
             let ch_clone = ch.clone();
             let tx = inbound_tx.clone();
             let rx = shutdown_tx.subscribe();
-            tokio::spawn(async move {
+            let task = tokio::spawn(async move {
                 tracing::info!("Channel[{ch_name}] 已启动");
                 let handle = ch_clone.start(tx, rx);
-                handle.await.ok();
-                tracing::info!("Channel[{ch_name}] 已停止");
+                match handle.await {
+                    Ok(()) => tracing::info!("Channel[{ch_name}] 已停止"),
+                    // panic 也走这里（JoinError::is_panic）；不再被 .ok() 吞掉
+                    Err(e) => tracing::error!("Channel[{ch_name}] 任务异常结束: {e}"),
+                }
             });
+            self.tasks.push((ch_name.to_string(), task));
         }
     }
 
@@ -89,9 +96,27 @@ impl ChannelManager {
         self.channels.iter().find(|c| c.name() == name)
     }
 
-    /// 发送关闭信号，停止所有 Channel
+    /// 发送关闭信号，停止所有 Channel（不等待退出）
     pub fn shutdown(&self) {
         let _ = self.shutdown_tx.send(());
+    }
+
+    /// 发送关闭信号并等待所有 channel 任务退出（每个最多等 5s）
+    pub async fn shutdown_and_wait(&mut self) {
+        let _ = self.shutdown_tx.send(());
+        let tasks = std::mem::take(&mut self.tasks);
+        for (name, handle) in tasks {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), handle).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => tracing::error!("Channel[{name}] 退出异常: {e}"),
+                Err(_) => tracing::warn!("Channel[{name}] 5s 内未退出（已放弃等待）"),
+            }
+        }
+    }
+
+    /// 后台任务数量（测试/诊断用）
+    pub fn task_count(&self) -> usize {
+        self.tasks.len()
     }
 
     /// 获取入站消息发送端（供外部注入消息）
@@ -127,5 +152,62 @@ impl ChannelManager {
     /// 获取所有已注册通道的引用
     pub fn iter(&self) -> impl Iterator<Item = &Arc<dyn Channel>> {
         self.channels.iter()
+    }
+}
+
+#[cfg(test)]
+mod m_tests {
+    use super::*;
+    use crate::channel::ChannelError;
+
+    /// 最小 Channel 实现：收到 shutdown 广播就退出
+    struct DummyChannel;
+
+    #[async_trait::async_trait]
+    impl Channel for DummyChannel {
+        fn start(
+            self: Arc<Self>,
+            _inbound_tx: mpsc::UnboundedSender<InboundMessage>,
+            mut shutdown_rx: broadcast::Receiver<()>,
+        ) -> tokio::task::JoinHandle<()> {
+            tokio::spawn(async move {
+                let _ = shutdown_rx.recv().await;
+            })
+        }
+
+        async fn send_message(&self, _chat_id: &str, _text: &str) -> Result<(), ChannelError> {
+            Ok(())
+        }
+
+        fn name(&self) -> &'static str {
+            "dummy"
+        }
+    }
+
+    /// M-5：start_all 保存 JoinHandle；shutdown_and_wait 能 join 到任务退出
+    #[tokio::test]
+    async fn test_start_all_tracks_and_joins_tasks() {
+        let mut mgr = ChannelManager::new();
+        mgr.register(Arc::new(DummyChannel));
+        mgr.start_all();
+        assert_eq!(mgr.task_count(), 1, "应保存后台任务句柄");
+
+        // 不退出时 shutdown_and_wait 必须等到广播生效（Dummy 立即返回）
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            mgr.shutdown_and_wait(),
+        )
+        .await
+        .expect("shutdown 应能 join 到 channel 任务");
+        assert_eq!(mgr.task_count(), 0, "join 后应清空句柄");
+    }
+
+    /// 无通道时 shutdown 也是安全的 no-op
+    #[tokio::test]
+    async fn test_shutdown_without_channels() {
+        let mut mgr = ChannelManager::new();
+        mgr.start_all();
+        assert_eq!(mgr.task_count(), 0);
+        mgr.shutdown_and_wait().await;
     }
 }

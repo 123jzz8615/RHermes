@@ -419,10 +419,11 @@ async fn gateway_start(config_path: &Path) -> Result<(), String> {
             GATEWAY_LANE_IDLE_TIMEOUT,
         );
         while let Some(inbound) = inbound_rx.recv().await {
-            tracing::info!(
+            // 用户消息内容属于敏感数据：debug 级别 + 截断 80 字符
+            tracing::debug!(
                 "[Gateway] 收到消息 [{}]: {}",
                 inbound.channel,
-                inbound.content
+                truncate_chars(&inbound.content, 80)
             );
             let key = format!("{}:{}", inbound.channel, inbound.chat_id);
             let router_for_lane = Arc::clone(&router);

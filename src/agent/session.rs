@@ -675,7 +675,7 @@ impl AgentSession {
                 reasoning_effort: infer_reasoning_effort(user_msg).map(|s| s.to_string()),
             };
 
-            // P0: spawn 流式请求 + P2b: 30s 超时
+            // P0: spawn 流式请求；单事件 120s 无响应视为流断，整轮 10 分钟硬上限
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<crate::api::ApiEvent>();
             let transport_clone = Arc::clone(&self.transport);
             let stream_task =
@@ -684,11 +684,22 @@ impl AgentSession {
             let mut thinking_buf = String::new();
             let mut thinking_flushed = false;
             let mut timed_out = false;
+            let turn_started = std::time::Instant::now();
 
             loop {
+                // 整轮 deadline：持续吐 token 的慢流也不能无限占用 lane
+                if turn_deadline_exceeded(turn_started, std::time::Instant::now()) {
+                    tracing::warn!(
+                        "流式回合超过整轮上限 {:?}，强制结束",
+                        STREAM_TURN_DEADLINE
+                    );
+                    stream_task.abort();
+                    self.sink.on_done().await;
+                    return;
+                }
                 // 1.8：流式接收期间可被取消——中止底层请求并结束本轮
                 let recv = tokio::select! {
-                    ev = tokio::time::timeout(Duration::from_secs(120), rx.recv()) => Some(ev),
+                    ev = tokio::time::timeout(STREAM_EVENT_TIMEOUT, rx.recv()) => Some(ev),
                     _ = wait_cancelled(self.cancel_rx.clone()) => None,
                 };
                 let Some(recv) = recv else {
@@ -1628,6 +1639,16 @@ fn select_tools_with(
             active_groups: Vec::new(),
         }
     }
+}
+
+/// 流式单事件等待上限：连续这么久没有任何事件 → 视为流断
+const STREAM_EVENT_TIMEOUT: Duration = Duration::from_secs(120);
+/// 整轮流式硬上限：即使一直在吐 token，也不能无限占用 lane
+const STREAM_TURN_DEADLINE: Duration = Duration::from_secs(600);
+
+/// 整轮 deadline 是否已超（纯函数，便于测试）
+fn turn_deadline_exceeded(started: std::time::Instant, now: std::time::Instant) -> bool {
+    now.duration_since(started) > STREAM_TURN_DEADLINE
 }
 
 /// P3a: 按工具类型返回最大输出字符数
@@ -2835,5 +2856,26 @@ mod recall_tests {
             !caps[0].iter().any(|m| m.content.contains("【相关记忆】")),
             "隐身模式下不应召回记忆"
         );
+    }
+}
+
+#[cfg(test)]
+mod m_tests {
+    use super::*;
+
+    /// M-6：整轮回合 10 分钟硬上限（持续吐 token 也受限）
+    #[test]
+    fn test_turn_deadline_exceeded() {
+        let now = std::time::Instant::now();
+        assert!(!turn_deadline_exceeded(now, now));
+        assert!(!turn_deadline_exceeded(
+            now,
+            now + STREAM_TURN_DEADLINE - Duration::from_secs(1)
+        ));
+        assert!(turn_deadline_exceeded(
+            now,
+            now + STREAM_TURN_DEADLINE + Duration::from_secs(1)
+        ));
+        assert_eq!(STREAM_TURN_DEADLINE, Duration::from_secs(600));
     }
 }

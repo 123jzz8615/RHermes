@@ -249,6 +249,28 @@ pub struct MemorySystem {
     db: Connection,
 }
 
+/// 收集查询行，跳过并 warn 记录解码失败的行（不再静默当作 0 条）
+fn collect_ok<T, E: std::fmt::Display>(
+    rows: impl Iterator<Item = Result<T, E>>,
+    what: &str,
+) -> Vec<T> {
+    let mut out = Vec::new();
+    let mut skipped = 0usize;
+    for row in rows {
+        match row {
+            Ok(v) => out.push(v),
+            Err(e) => {
+                skipped += 1;
+                tracing::warn!("{what}: 行解码失败（已跳过）: {e}");
+            }
+        }
+    }
+    if skipped > 0 {
+        tracing::warn!("{what}: 共 {skipped} 行读取失败被跳过（结果可能不完整）");
+    }
+    out
+}
+
 impl MemorySystem {
     /// 打开或创建记忆数据库
     pub fn open(path: impl AsRef<Path>) -> Result<Self, MemoryError> {
@@ -652,7 +674,7 @@ impl MemorySystem {
             };
             match rows {
                 Ok(iter) => {
-                    scored = iter.filter_map(|r| r.ok()).collect();
+                    scored = collect_ok(iter, "memory search");
                     break; // 执行成功即以该层结果为准（jieba 命中或零命中都不再降级）
                 }
                 Err(_) => continue, // 执行异常（扩展中途失效等）→ 试兜底 SQL
@@ -694,7 +716,7 @@ impl MemorySystem {
                     stmt.query_map(params![pattern, limit as i64], Self::map_entry)
                 };
                 if let Ok(iter) = rows {
-                    entries = iter.filter_map(|r| r.ok()).collect();
+                    entries = collect_ok(iter, "memory search (LIKE)");
                 }
             }
         }
@@ -749,7 +771,7 @@ impl MemorySystem {
 
         let mut stmt = self.db.prepare(sql).map_err(MemoryError::Prepare)?;
 
-        let entries = if type_filter {
+        let rows = if type_filter {
             let mtype = memory_type.unwrap();
             stmt.query_map(
                 params![project, mtype.as_str(), limit as i64],
@@ -757,9 +779,8 @@ impl MemorySystem {
             )?
         } else {
             stmt.query_map(params![project, limit as i64], Self::map_entry)?
-        }
-        .filter_map(|r| r.ok())
-        .collect();
+        };
+        let entries = collect_ok(rows, "memory list");
 
         Ok(entries)
     }
@@ -1727,5 +1748,18 @@ mod tests {
         assert_eq!(ms.search_scoped("chat:2", "scopetwo", 10).unwrap().len(), 1);
         // 再删一次 → 0
         assert_eq!(ms.delete_by_scope("chat:1").unwrap(), 0);
+    }
+}
+
+#[cfg(test)]
+mod m_tests {
+    use super::*;
+
+    /// M-4：坏行不再被静默吞掉（保留好行，坏行 warn + 计数）
+    #[test]
+    fn test_collect_ok_keeps_good_rows_and_counts_bad() {
+        let rows: Vec<Result<i32, String>> = vec![Ok(1), Err("bad row".into()), Ok(3)];
+        let got = collect_ok(rows.into_iter(), "test");
+        assert_eq!(got, vec![1, 3]);
     }
 }

@@ -38,8 +38,14 @@ jobs:
         shell: pwsh
         run: ./scripts/check_secrets.ps1
 
+      # Clippy 现状：仓库仍有 ~290 条 lint（collapsible_if 等），暂作**非阻断**步骤，
+      # 只保证「能被跑起来并留下结果」，不强制 -D warnings；清零是后续独立任务。
+      - name: Clippy (non-blocking)
+        run: cargo clippy --all-targets --locked
+        continue-on-error: true
+
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Test
-        run: cargo test
+        run: cargo test --locked

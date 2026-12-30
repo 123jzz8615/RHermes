@@ -101,6 +101,22 @@ fn log_mode_for(has_command: bool, needs_init: bool) -> LogMode {
     }
 }
 
+/// 日志文件达到多大时轮转（保留一份 `<log>.1`，重启后重建主文件）
+const LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
+
+/// 超过大小就轮转：`rhermes.log` → `rhermes.log.1`（覆盖旧 `.1`）
+fn rotate_log_if_needed(path: &std::path::Path, max_bytes: u64) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    if meta.len() < max_bytes {
+        return;
+    }
+    let rotated = std::path::PathBuf::from(format!("{}.1", path.display()));
+    let _ = std::fs::remove_file(&rotated);
+    let _ = std::fs::rename(path, &rotated);
+}
+
 /// 初始化日志系统（所有应用入口共用）
 pub fn init_logging(mode: LogMode) {
     // 关键：日志路径必须在订阅者建立**之前**解析一次。
@@ -108,6 +124,8 @@ pub fn init_logging(mode: LogMode) {
     // 会与 writer 形成「事件→建writer→detect→新事件→建writer…」无限互递归，
     // 订阅器初始化后的第一个事件就会把 main 线程栈打爆（release 直接栈溢出）。
     let log_path = log_file_path();
+    // 简单按大小轮转（不引 tracing-appender：单文件 + 一份历史足够定位问题）
+    rotate_log_if_needed(&log_path, LOG_MAX_BYTES);
     let make_writer = move || -> Box<dyn Write + Send + 'static> {
         if let Ok(file) = OpenOptions::new()
             .create(true)
@@ -132,7 +150,8 @@ pub fn init_logging(mode: LogMode) {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "rhermes=debug".into()),
+                // 默认 info：debug 级别会把每个回合/消息细节都落盘，长期运行日志过大
+                .unwrap_or_else(|_| "rhermes=info".into()),
         )
         .with_ansi(false)
         .with_writer(make_writer)
@@ -1075,5 +1094,31 @@ mod tests {
         w.flush().unwrap();
         assert_eq!(*a.lock().unwrap(), b"log line\n");
         assert_eq!(*b.lock().unwrap(), b"log line\n");
+    }
+}
+
+#[cfg(test)]
+mod m_tests {
+    use super::*;
+
+    /// M-7：日志按大小轮转（超过上限 → 生成 .1，主文件被移走）
+    #[test]
+    fn test_log_rotation_by_size() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let log = dir.path().join("rhermes.log");
+        std::fs::write(&log, vec![b'x'; 2048]).unwrap();
+
+        rotate_log_if_needed(&log, 4096);
+        assert!(log.exists());
+        assert!(!dir.path().join("rhermes.log.1").exists());
+
+        std::fs::write(dir.path().join("rhermes.log.1"), "old-rotated").unwrap();
+        rotate_log_if_needed(&log, 1024);
+        assert!(!log.exists(), "主日志应被移走");
+        assert_eq!(
+            std::fs::read(dir.path().join("rhermes.log.1")).unwrap().len(),
+            2048,
+            "旧 .1 应被新内容覆盖"
+        );
     }
 }
